@@ -1,0 +1,15 @@
+{
+  "name": "drupal/hybridauth",
+  "type": "drupal-module",
+  "description": "Provides HybridAuth social sign-on.",
+  "keywords": ["Drupal"],
+  "license": "GPL-2.0+",
+  "authors": [],
+  "support": {},
+  "require": {
+    "drupal/ctools": "^1.4"
+  },
+  "require-dev": {
+
+  }
+}
