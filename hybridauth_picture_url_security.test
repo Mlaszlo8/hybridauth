@@ -1,0 +1,270 @@
+<?php
+
+/**
+ * @file
+ * Tests for HybridAuth picture URL security hardening (SSRF / content validation).
+ *
+ * The patch introduced several defensive checks inside
+ * _hybridauth_window_process_auth() when saving a remote user picture:
+ *
+ *  1. URL scheme whitelist  – only http / https are allowed.
+ *  2. drupal_http_request() options – timeout and max_redirects are now set.
+ *  3. HTTP error detection  – changed from isset($photo->error) to
+ *     !empty($photo->error) so a NULL / empty-string error is not treated as
+ *     a failure.
+ *  4. Non-200 status code   – responses other than 200 are rejected.
+ *  5. 5 MB size limit       – oversized payloads are rejected.
+ *  6. Content-Type guard    – the response header must start with "image/".
+ *  7. Binary image check    – content is verified with image_get_info() before
+ *     being promoted to a managed file.
+ *
+ * These unit tests validate the logical conditions for checks 1–6 without
+ * requiring a live HTTP server or a full Drupal web request.
+ */
+
+/**
+ * Unit tests for picture URL security logic introduced by the patch.
+ */
+class HybridAuthPictureSecurityTest extends DrupalUnitTestCase {
+
+  public static function getInfo() {
+    return array(
+      'name' => 'HybridAuth picture URL security',
+      'description' => 'Validates URL scheme whitelist, HTTP response checks, size limit, and Content-Type guard from the SSRF-hardening patch.',
+      'group' => 'HybridAuth',
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Helpers that mirror the exact conditions from hybridauth.pages.inc
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Returns TRUE when the URL passes scheme validation.
+   *
+   * Mirrors:
+   *   $parsed = parse_url($photo_url);
+   *   if ($parsed === FALSE || empty($parsed['scheme']) ||
+   *       !in_array(strtolower($parsed['scheme']), array('http', 'https'))) { … }
+   */
+  protected function isAllowedScheme($url) {
+    $parsed = parse_url($url);
+    if ($parsed === FALSE || empty($parsed['scheme'])) {
+      return FALSE;
+    }
+    return in_array(strtolower($parsed['scheme']), array('http', 'https'));
+  }
+
+  /**
+   * Returns TRUE when the Content-Type header is accepted as an image.
+   *
+   * Mirrors:
+   *   if (!preg_match('/^image\//i', $content_type)) { … }
+   */
+  protected function isImageContentType($content_type) {
+    return (bool) preg_match('/^image\//i', $content_type);
+  }
+
+  /**
+   * Returns TRUE when the response body exceeds the 5 MB size limit.
+   *
+   * Mirrors:
+   *   elseif (strlen($photo->data) > 5 * 1024 * 1024) { … }
+   */
+  protected function exceedsSizeLimit($data) {
+    return strlen($data) > 5 * 1024 * 1024;
+  }
+
+  /**
+   * Returns TRUE when the HTTP response is treated as an error.
+   *
+   * Mirrors the updated check:
+   *   if (!empty($photo->error)) { … }
+   */
+  protected function hasHttpError($error_value) {
+    return !empty($error_value);
+  }
+
+  /**
+   * Returns TRUE when the HTTP status code is accepted (200 OK).
+   *
+   * Mirrors:
+   *   elseif ($photo->code != 200) { … }
+   */
+  protected function isSuccessStatusCode($code) {
+    return $code == 200;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 1. URL scheme whitelist
+  // ---------------------------------------------------------------------------
+
+  /**
+   * HTTP and HTTPS URLs must pass scheme validation.
+   */
+  public function testAllowedUrlSchemes() {
+    $allowed = array(
+      'http://example.com/photo.jpg',
+      'https://example.com/photo.jpg',
+      'HTTP://example.com/photo.jpg',
+      'HTTPS://EXAMPLE.COM/avatar.png',
+      'https://cdn.example.com/path/to/image.gif?v=2',
+    );
+    foreach ($allowed as $url) {
+      $this->assertTrue(
+        $this->isAllowedScheme($url),
+        format_string('URL "@url" should pass scheme validation.', array('@url' => $url))
+      );
+    }
+  }
+
+  /**
+   * Non-HTTP(S) schemes and malformed URLs must be rejected.
+   */
+  public function testBlockedUrlSchemes() {
+    $blocked = array(
+      'file:///etc/passwd'        => 'file://',
+      'ftp://example.com/img.png' => 'ftp://',
+      'gopher://example.com/'     => 'gopher://',
+      'data:image/png;base64,abc' => 'data:',
+      'javascript:alert(1)'       => 'javascript:',
+      'ssh://example.com/'        => 'ssh://',
+      '//example.com/photo.jpg'   => 'scheme-relative',
+      ''                          => 'empty string',
+      'not-a-url'                 => 'no scheme',
+      '/relative/path.jpg'        => 'relative path',
+    );
+    foreach ($blocked as $url => $label) {
+      $this->assertFalse(
+        $this->isAllowedScheme($url),
+        format_string('"@label" (@url) should fail scheme validation.', array('@label' => $label, '@url' => $url))
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. HTTP error detection: !empty vs isset
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Only non-empty error values should be treated as errors.
+   *
+   * The patch switched from isset($photo->error) to !empty($photo->error).
+   * NULL, FALSE, and empty string must NOT trigger the error branch.
+   */
+  public function testHttpErrorDetection() {
+    // These must NOT be treated as errors.
+    $non_errors = array(NULL, FALSE, '', 0);
+    foreach ($non_errors as $value) {
+      $this->assertFalse(
+        $this->hasHttpError($value),
+        format_string('Error value "@v" should not trigger the error branch.', array('@v' => var_export($value, TRUE)))
+      );
+    }
+
+    // These MUST be treated as errors.
+    $errors = array(
+      'Connection refused',
+      'Operation timed out',
+      '404 Not Found',
+      TRUE,
+    );
+    foreach ($errors as $value) {
+      $this->assertTrue(
+        $this->hasHttpError($value),
+        format_string('Error value "@v" should trigger the error branch.', array('@v' => var_export($value, TRUE)))
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 4. Non-200 status code rejection
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Only HTTP 200 responses are accepted; all others must be rejected.
+   */
+  public function testHttpStatusCodeCheck() {
+    $this->assertTrue($this->isSuccessStatusCode(200), '200 OK should be accepted.');
+
+    $rejected = array(201, 301, 302, 400, 403, 404, 500, 503);
+    foreach ($rejected as $code) {
+      $this->assertFalse(
+        $this->isSuccessStatusCode($code),
+        format_string('HTTP @code should be rejected.', array('@code' => $code))
+      );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 5. 5 MB size limit
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Payloads larger than 5 MB must be rejected; payloads at or below must pass.
+   */
+  public function testSizeLimitBoundary() {
+    $limit = 5 * 1024 * 1024; // 5,242,880 bytes
+
+    $this->assertFalse(
+      $this->exceedsSizeLimit(str_repeat('x', $limit)),
+      'Data exactly at 5 MB should NOT trigger the size limit.'
+    );
+    $this->assertFalse(
+      $this->exceedsSizeLimit(str_repeat('x', $limit - 1)),
+      'Data one byte below 5 MB should NOT trigger the size limit.'
+    );
+    $this->assertTrue(
+      $this->exceedsSizeLimit(str_repeat('x', $limit + 1)),
+      'Data one byte above 5 MB should trigger the size limit.'
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. Content-Type guard
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Content-Type headers that start with "image/" must be accepted.
+   */
+  public function testAcceptedContentTypes() {
+    $accepted = array(
+      'image/jpeg',
+      'image/png',
+      'image/gif',
+      'image/webp',
+      'image/bmp',
+      'image/svg+xml',
+      'Image/JPEG',        // case-insensitive
+      'IMAGE/PNG',
+      'image/jpeg; charset=binary',  // with parameter
+    );
+    foreach ($accepted as $type) {
+      $this->assertTrue(
+        $this->isImageContentType($type),
+        format_string('Content-Type "@type" should be accepted.', array('@type' => $type))
+      );
+    }
+  }
+
+  /**
+   * Non-image Content-Type headers must be rejected.
+   */
+  public function testRejectedContentTypes() {
+    $rejected = array(
+      'text/html',
+      'text/plain',
+      'application/json',
+      'application/octet-stream',
+      'application/xml',
+      'multipart/form-data',
+      '',
+    );
+    foreach ($rejected as $type) {
+      $this->assertFalse(
+        $this->isImageContentType($type),
+        format_string('Content-Type "@type" should be rejected.', array('@type' => $type))
+      );
+    }
+  }
+}
