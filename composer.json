@@ -8,7 +8,8 @@
   "support": {},
   "require": {
     "hybridauth/hybridauth": "^2",
-    "drupal/ctools": "^1.4"
+    "drupal/ctools": "^1.4",
+    "drupal/libraries": "^2.5"
   },
   "require-dev": {
 
