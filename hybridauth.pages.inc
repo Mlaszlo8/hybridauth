@@ -362,8 +362,7 @@ function _hybridauth_window_process_auth($data) {
         $photo_url = $data['photoURL'];
         // Validate URL scheme to prevent SSRF via non-http(s) protocols (e.g.
         // file://, ftp://, gopher://, data:).
-        $parsed = parse_url($photo_url);
-        if ($parsed === FALSE || empty($parsed['scheme']) || !in_array(strtolower($parsed['scheme']), array('http', 'https'))) {
+        if (!_hybridauth_picture_url_is_allowed($photo_url)) {
           watchdog('hybridauth', 'Invalid or unsafe picture URL provided: @url', array('@url' => $photo_url), WATCHDOG_WARNING);
         }
         else {
@@ -385,7 +384,7 @@ function _hybridauth_window_process_auth($data) {
             // Ensure the response Content-Type is an image to prevent
             // information disclosure from non-image responses being saved to disk.
             $content_type = !empty($photo->headers['content-type']) ? $photo->headers['content-type'] : '';
-            if (!preg_match('/^image\//i', $content_type)) {
+            if (!_hybridauth_picture_content_type_is_image($content_type)) {
               watchdog('hybridauth', 'Picture URL did not return an image content type: @type', array('@type' => $content_type), WATCHDOG_WARNING);
             }
             else {
@@ -886,4 +885,26 @@ function hybridauth_user_identity_delete_submit($form, &$form_state) {
   }
 
   $form_state['redirect'] = 'user/' . $account->uid . '/hybridauth';
+}
+
+/**
+ * Returns TRUE when the URL scheme is http or https.
+ *
+ * Extracted for unit-testability of the SSRF scheme check.
+ */
+function _hybridauth_picture_url_is_allowed($url) {
+  $parsed = parse_url($url);
+  if ($parsed === FALSE || empty($parsed['scheme'])) {
+    return FALSE;
+  }
+  return in_array(strtolower($parsed['scheme']), array('http', 'https'));
+}
+
+/**
+ * Returns TRUE when the Content-Type header indicates an image.
+ *
+ * Extracted for unit-testability of the content-type guard.
+ */
+function _hybridauth_picture_content_type_is_image($content_type) {
+  return (bool) preg_match('/^image\//i', $content_type);
 }

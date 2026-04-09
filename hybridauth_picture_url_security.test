@@ -13,38 +13,14 @@ class HybridAuthPictureSecurityTest extends DrupalUnitTestCase {
   public static function getInfo() {
     return array(
       'name' => 'HybridAuth picture URL security',
-      'description' => 'Validates URL scheme whitelist, HTTP response checks, size limit, and Content-Type guard from the SSRF-hardening patch.',
+      'description' => 'Validates URL scheme whitelist and Content-Type guard from the SSRF-hardening patch.',
       'group' => 'HybridAuth',
     );
   }
 
-  /** Returns TRUE when the URL scheme is http or https. */
-  protected function isAllowedScheme($url) {
-    $parsed = parse_url($url);
-    if ($parsed === FALSE || empty($parsed['scheme'])) {
-      return FALSE;
-    }
-    return in_array(strtolower($parsed['scheme']), array('http', 'https'));
-  }
-
-  /** Returns TRUE when the Content-Type header starts with "image/". */
-  protected function isImageContentType($content_type) {
-    return (bool) preg_match('/^image\//i', $content_type);
-  }
-
-  /** Returns TRUE when the response body exceeds 5 MB. */
-  protected function exceedsSizeLimit($data) {
-    return strlen($data) > 5 * 1024 * 1024;
-  }
-
-  /** Returns TRUE when the HTTP response carries a non-empty error value. */
-  protected function hasHttpError($error_value) {
-    return !empty($error_value);
-  }
-
-  /** Returns TRUE only for HTTP 200. */
-  protected function isSuccessStatusCode($code) {
-    return $code == 200;
+  public function setUp() {
+    parent::setUp();
+    module_load_include('inc', 'hybridauth', 'hybridauth.pages');
   }
 
   /** HTTP and HTTPS URLs must pass scheme validation. */
@@ -58,7 +34,7 @@ class HybridAuthPictureSecurityTest extends DrupalUnitTestCase {
     );
     foreach ($allowed as $url) {
       $this->assertTrue(
-        $this->isAllowedScheme($url),
+        _hybridauth_picture_url_is_allowed($url),
         format_string('URL "@url" should pass scheme validation.', array('@url' => $url))
       );
     }
@@ -80,57 +56,10 @@ class HybridAuthPictureSecurityTest extends DrupalUnitTestCase {
     );
     foreach ($blocked as $url => $label) {
       $this->assertFalse(
-        $this->isAllowedScheme($url),
+        _hybridauth_picture_url_is_allowed($url),
         format_string('"@label" (@url) should fail scheme validation.', array('@label' => $label, '@url' => $url))
       );
     }
-  }
-
-  /** NULL, FALSE, and empty string must not trigger the error branch; real error strings must. */
-  public function testHttpErrorDetection() {
-    foreach (array(NULL, FALSE, '', 0) as $value) {
-      $this->assertFalse(
-        $this->hasHttpError($value),
-        format_string('Error value "@v" should not trigger the error branch.', array('@v' => var_export($value, TRUE)))
-      );
-    }
-
-    foreach (array('Connection refused', 'Operation timed out', '404 Not Found', TRUE) as $value) {
-      $this->assertTrue(
-        $this->hasHttpError($value),
-        format_string('Error value "@v" should trigger the error branch.', array('@v' => var_export($value, TRUE)))
-      );
-    }
-  }
-
-  /** Only HTTP 200 is accepted; all other status codes must be rejected. */
-  public function testHttpStatusCodeCheck() {
-    $this->assertTrue($this->isSuccessStatusCode(200), '200 OK should be accepted.');
-
-    foreach (array(201, 301, 302, 400, 403, 404, 500, 503) as $code) {
-      $this->assertFalse(
-        $this->isSuccessStatusCode($code),
-        format_string('HTTP @code should be rejected.', array('@code' => $code))
-      );
-    }
-  }
-
-  /** Payloads above 5 MB must be rejected; at or below must pass. */
-  public function testSizeLimitBoundary() {
-    $limit = 5 * 1024 * 1024;
-
-    $this->assertFalse(
-      $this->exceedsSizeLimit(str_repeat('x', $limit)),
-      'Data exactly at 5 MB should NOT trigger the size limit.'
-    );
-    $this->assertFalse(
-      $this->exceedsSizeLimit(str_repeat('x', $limit - 1)),
-      'Data one byte below 5 MB should NOT trigger the size limit.'
-    );
-    $this->assertTrue(
-      $this->exceedsSizeLimit(str_repeat('x', $limit + 1)),
-      'Data one byte above 5 MB should trigger the size limit.'
-    );
   }
 
   /** Content-Type headers starting with "image/" must be accepted. */
@@ -148,7 +77,7 @@ class HybridAuthPictureSecurityTest extends DrupalUnitTestCase {
     );
     foreach ($accepted as $type) {
       $this->assertTrue(
-        $this->isImageContentType($type),
+        _hybridauth_picture_content_type_is_image($type),
         format_string('Content-Type "@type" should be accepted.', array('@type' => $type))
       );
     }
@@ -167,7 +96,7 @@ class HybridAuthPictureSecurityTest extends DrupalUnitTestCase {
     );
     foreach ($rejected as $type) {
       $this->assertFalse(
-        $this->isImageContentType($type),
+        _hybridauth_picture_content_type_is_image($type),
         format_string('Content-Type "@type" should be rejected.', array('@type' => $type))
       );
     }
