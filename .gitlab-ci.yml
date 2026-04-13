@@ -11,6 +11,12 @@ include:
   - remote: https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/includes/include.drupalci.hidden-variables.yml
   - remote: https://git.drupalcode.org/project/gitlab_templates/-/raw/default-ref/includes/include.drupalci.workflows.yml
 
+# Properly set up hybridauth library.
+.composer-base:
+  after_script:
+    - composer install --working-dir=$CI_PROJECT_DIR/vendor/hybridauth/hybridauth/
+    - ln -s $CI_PROJECT_DIR/vendor/hybridauth/hybridauth/hybridauth $_WEB_ROOT/sites/all/libraries/hybridauth
+
 stages:
   - build
   - validate
