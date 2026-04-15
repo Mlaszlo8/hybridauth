@@ -1,6 +1,6 @@
 HybridAuth 7.x-2.x, xxxx-xx-xx (development version)
 -----------------------
 
-HybridAuth 7.x-2.17, xxxx-xx-xx
+HybridAuth 7.x-2.17, 2026-04-15
 -----------------------
-- Security fix: Brute Force Attack via One-Time Login Link Abuse.
+- Security fix: Address brute force attack via one-time login link abuse.
