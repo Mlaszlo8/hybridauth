@@ -1185,12 +1185,19 @@ function _hybridauth_identity_save($data, $uid = NULL) {
 }
 
 function _hybridauth_identity_load($data) {
+  $provider_identifier = _hybridauth_provider_identifier($data['identifier']);
   $result = db_select('hybridauth_identity', 'ha_id')
     ->fields('ha_id')
     ->condition('provider', $data['provider'], '=')
-    ->condition('provider_identifier', _hybridauth_provider_identifier($data['identifier']), '=')
+    ->condition('provider_identifier', $provider_identifier, '=')
     ->execute()
     ->fetchAssoc();
+  // The column is binary, but the collations MySQL and MariaDB use for it pad
+  // the shorter operand with spaces, so a stored identifier still matches one
+  // that only differs by trailing whitespace. Confirm the match in PHP.
+  if ($result && $result['provider_identifier'] !== $provider_identifier) {
+    return FALSE;
+  }
   return $result;
 }
 

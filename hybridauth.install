@@ -131,6 +131,7 @@ function hybridauth_schema() {
         'description' => 'The authentication provider UID for this HybridAuth identity.',
         'type' => 'varchar',
         'length' => 32,
+        'binary' => TRUE,
         'not null' => TRUE,
         'default' => '',
       ),
@@ -338,4 +339,14 @@ function hybridauth_update_7006(&$sandbox) {
   if ($sandbox['#finished'] === 1) {
     return t('@total HybridAuth identities were processed.', array('@total' => $sandbox['total']));
   }
+}
+
+/**
+ * Make hybridauth_identity.provider_identifier binary.
+ */
+function hybridauth_update_7007(&$sandbox) {
+  $schema = hybridauth_schema();
+  db_change_field('hybridauth_identity', 'provider_identifier', 'provider_identifier', $schema['hybridauth_identity']['fields']['provider_identifier']);
+
+  return t('The provider identifier column is now matched case sensitively.');
 }

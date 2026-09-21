@@ -5,3 +5,4 @@ package = "HybridAuth"
 configure = admin/config/people/hybridauth
 dependencies[] = ctools
 files[] = hybridauth_picture_url_security.test
+files[] = tests/hybridauth_identity_matching.test
