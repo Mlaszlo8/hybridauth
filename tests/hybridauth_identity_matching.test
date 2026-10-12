@@ -82,6 +82,47 @@ class HybridAuthIdentityMatchingTestCase extends DrupalWebTestCase {
   }
 
   /**
+   * Tests that an identifier reported as an integer matches its identity.
+   */
+  public function testIntegerIdentifierMatches() {
+    $account = $this->drupalCreateUser();
+    _hybridauth_identity_save(array(
+      'provider' => 'Google',
+      'identifier' => 12345,
+    ), $account->uid);
+
+    foreach (array(12345, '12345') as $identifier) {
+      $identity = $this->loadIdentity($identifier);
+      $this->assertTrue(is_array($identity), format_string('The identifier @identifier matches the identity stored for the integer 12345.', array('@identifier' => var_export($identifier, TRUE))));
+      $this->assertEqual($identity['uid'], $account->uid, 'The matched identity belongs to the account it was saved for.');
+    }
+  }
+
+  /**
+   * Tests that an identity stored for a padded variant stays separate.
+   */
+  public function testPaddedVariantIsASeparateIdentity() {
+    $attacker = $this->drupalCreateUser();
+    try {
+      _hybridauth_identity_save(array(
+        'provider' => 'Google',
+        'identifier' => 'kathy ',
+      ), $attacker->uid);
+    }
+    catch (Exception $e) {
+      $this->fail(format_string('Saving an identity for the padded variant failed: @message', array('@message' => $e->getMessage())));
+      return;
+    }
+
+    $identity = $this->loadIdentity('kathy ');
+    $this->assertTrue(is_array($identity), 'The identity saved for the padded variant can be loaded.');
+    $this->assertEqual($identity['uid'], $attacker->uid, 'The padded variant loads its own identity rather than the one stored for "kathy".');
+
+    $identity = $this->loadIdentity('kathy');
+    $this->assertEqual($identity['uid'], $this->victim->uid, 'The original identity is unchanged after the padded variant was saved.');
+  }
+
+  /**
    * Tests that an identity stored for a case variant stays separate.
    */
   public function testCaseVariantIsASeparateIdentity() {
@@ -132,6 +173,18 @@ class HybridAuthIdentityMatchingTestCase extends DrupalWebTestCase {
     // Put the column back the way releases before the fix created it.
     db_query("ALTER TABLE {hybridauth_identity} MODIFY provider_identifier VARCHAR(32) CHARACTER SET utf8 COLLATE utf8_general_ci NOT NULL DEFAULT ''");
     $this->assertEqual(1, $this->countMatchingRows('kATHy'), 'The database matches a case variant while the column uses a case insensitive collation.');
+    // Store an identifier ending in a space the way releases before the fix
+    // did, without hashing it.
+    $padded_owner = $this->drupalCreateUser();
+    $padded_data = array('provider' => 'Google', 'identifier' => 'mallory ');
+    db_insert('hybridauth_identity')
+      ->fields(array(
+        'uid' => $padded_owner->uid,
+        'provider' => 'Google',
+        'provider_identifier' => 'mallory ',
+        'data' => serialize($padded_data),
+      ))
+      ->execute();
 
     $sandbox = array();
     module_load_install('hybridauth');
@@ -141,6 +194,9 @@ class HybridAuthIdentityMatchingTestCase extends DrupalWebTestCase {
     $this->assertEqual(1, $this->countMatchingRows('kathy'), 'The stored identifier still matches itself after the update has run.');
     $identity = $this->loadIdentity('kathy');
     $this->assertEqual($identity['uid'], $this->victim->uid, 'The stored identity survived the update.');
+    $identity = $this->loadIdentity('mallory ');
+    $this->assertTrue(is_array($identity) && $identity['uid'] == $padded_owner->uid, 'An identifier stored with a trailing space still loads its identity after the update has run.');
+    $this->assertFalse($this->loadIdentity('mallory'), 'The identifier without the trailing space does not match it after the update has run.');
   }
 
   /**
