@@ -342,7 +342,10 @@ function hybridauth_update_7006(&$sandbox) {
 }
 
 /**
- * Make hybridauth_identity.provider_identifier binary.
+ * Make hybridauth_identity.provider_identifier case sensitive on MySQL/MariaDB.
+ *
+ * PostgreSQL and SQLite already compare the column case sensitively, so the
+ * binary flag changes nothing there.
  */
 function hybridauth_update_7007(&$sandbox) {
   $schema = hybridauth_schema();
