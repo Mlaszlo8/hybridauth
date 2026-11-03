@@ -1,0 +1,225 @@
+<?php
+
+/**
+ * @file
+ * Tests that HybridAuth identities are matched exactly.
+ */
+
+/**
+ * Tests the lookup of a stored identity by its provider identifier.
+ */
+class HybridAuthIdentityMatchingTestCase extends DrupalWebTestCase {
+
+  /**
+   * The account the stored identity belongs to.
+   *
+   * @var object
+   */
+  protected $victim;
+
+  public static function getInfo() {
+    return array(
+      'name' => 'HybridAuth identity matching',
+      'description' => 'Tests that a provider identifier is matched case sensitively and without padding, so that a distinct external identity cannot load the identity of another user.',
+      'group' => 'HybridAuth',
+    );
+  }
+
+  public function setUp() {
+    parent::setUp('hybridauth');
+    module_load_include('module', 'hybridauth');
+
+    $this->victim = $this->drupalCreateUser();
+    _hybridauth_identity_save(array(
+      'provider' => 'Google',
+      'identifier' => 'kathy',
+    ), $this->victim->uid);
+  }
+
+  /**
+   * Loads an identity by provider identifier.
+   *
+   * @param string $identifier
+   *   The identifier as the provider would report it.
+   *
+   * @return array|false
+   *   The identity row, or FALSE when nothing matched.
+   */
+  protected function loadIdentity($identifier) {
+    return _hybridauth_identity_load(array(
+      'provider' => 'Google',
+      'identifier' => $identifier,
+    ));
+  }
+
+  /**
+   * Tests that the identifier the identity was stored under still matches.
+   */
+  public function testExactIdentifierMatches() {
+    $identity = $this->loadIdentity('kathy');
+    $this->assertTrue(is_array($identity), 'The stored identifier matches its own identity.');
+    $this->assertTrue(is_array($identity) && $identity['uid'] == $this->victim->uid, 'The matched identity belongs to the account it was saved for.');
+  }
+
+  /**
+   * Tests that identifiers differing only in case do not match.
+   */
+  public function testCaseVariantDoesNotMatch() {
+    foreach (array('kATHy', 'KATHY', 'Kathy') as $identifier) {
+      $identity = $this->loadIdentity($identifier);
+      $this->assertFalse($identity, format_string('The identifier %identifier does not match the identity stored for "kathy".', array('%identifier' => $identifier)));
+    }
+  }
+
+  /**
+   * Tests that identifiers differing only in trailing whitespace do not match.
+   */
+  public function testPaddedVariantDoesNotMatch() {
+    foreach (array('kathy ', 'kathy  ', "kathy\t") as $identifier) {
+      $identity = $this->loadIdentity($identifier);
+      $this->assertFalse($identity, format_string('The identifier %identifier does not match the identity stored for "kathy".', array('%identifier' => var_export($identifier, TRUE))));
+    }
+  }
+
+  /**
+   * Tests that an identifier reported as an integer matches its identity.
+   */
+  public function testIntegerIdentifierMatches() {
+    $account = $this->drupalCreateUser();
+    _hybridauth_identity_save(array(
+      'provider' => 'Google',
+      'identifier' => 12345,
+    ), $account->uid);
+
+    foreach (array(12345, '12345') as $identifier) {
+      $identity = $this->loadIdentity($identifier);
+      $this->assertTrue(is_array($identity), format_string('The identifier @identifier matches the identity stored for the integer 12345.', array('@identifier' => var_export($identifier, TRUE))));
+      $this->assertTrue(is_array($identity) && $identity['uid'] == $account->uid, 'The matched identity belongs to the account it was saved for.');
+    }
+  }
+
+  /**
+   * Tests that an identity stored for a padded variant stays separate.
+   */
+  public function testPaddedVariantIsASeparateIdentity() {
+    $attacker = $this->drupalCreateUser();
+    try {
+      _hybridauth_identity_save(array(
+        'provider' => 'Google',
+        'identifier' => 'kathy ',
+      ), $attacker->uid);
+    }
+    catch (Exception $e) {
+      $this->fail(format_string('Saving an identity for the padded variant failed: @message', array('@message' => $e->getMessage())));
+      return;
+    }
+
+    $identity = $this->loadIdentity('kathy ');
+    $this->assertTrue(is_array($identity), 'The identity saved for the padded variant can be loaded.');
+    $this->assertTrue(is_array($identity) && $identity['uid'] == $attacker->uid, 'The padded variant loads its own identity rather than the one stored for "kathy".');
+
+    $identity = $this->loadIdentity('kathy');
+    $this->assertTrue(is_array($identity) && $identity['uid'] == $this->victim->uid, 'The original identity is unchanged after the padded variant was saved.');
+  }
+
+  /**
+   * Tests that an identity stored for a case variant stays separate.
+   */
+  public function testCaseVariantIsASeparateIdentity() {
+    $attacker = $this->drupalCreateUser();
+    try {
+      _hybridauth_identity_save(array(
+        'provider' => 'Google',
+        'identifier' => 'kATHy',
+      ), $attacker->uid);
+    }
+    catch (Exception $e) {
+      // A unique key that folds the two identifiers together rejects the
+      // second one outright, so report that rather than letting the exception
+      // abort the remaining assertions.
+      $this->fail(format_string('Saving an identity for the case variant failed: @message', array('@message' => $e->getMessage())));
+      return;
+    }
+
+    $identity = $this->loadIdentity('kATHy');
+    $this->assertTrue(is_array($identity), 'The identity saved for the case variant can be loaded.');
+    $this->assertTrue(is_array($identity) && $identity['uid'] == $attacker->uid, 'The case variant loads its own identity rather than the one stored for "kathy".');
+
+    $identity = $this->loadIdentity('kathy');
+    $this->assertTrue(is_array($identity) && $identity['uid'] == $this->victim->uid, 'The original identity is unchanged after the case variant was saved.');
+  }
+
+  /**
+   * Tests that the identifier column is declared and created as binary.
+   */
+  public function testIdentifierColumnIsBinary() {
+    $schema = drupal_get_schema('hybridauth_identity', TRUE);
+    $this->assertTrue(!empty($schema['fields']['provider_identifier']['binary']), 'The provider identifier column is declared binary.');
+
+    if (db_driver() != 'mysql') {
+      return;
+    }
+    $collation = db_query('SHOW FULL COLUMNS FROM {hybridauth_identity} LIKE :column', array(':column' => 'provider_identifier'))->fetchObject()->Collation;
+    $this->assertTrue(substr($collation, -4) == '_bin', format_string('The provider identifier column uses a binary collation, found %collation.', array('%collation' => $collation)));
+  }
+
+  /**
+   * Tests that the update hook converts an existing non binary column.
+   */
+  public function testUpdateConvertsExistingColumn() {
+    if (db_driver() != 'mysql') {
+      $this->pass('The column collation only matters on MySQL and MariaDB.');
+      return;
+    }
+    // Put the column back the way releases before the fix created it, keeping
+    // the character set the site uses.
+    $collation = db_query('SHOW FULL COLUMNS FROM {hybridauth_identity} LIKE :column', array(':column' => 'provider_identifier'))->fetchObject()->Collation;
+    $charset = substr($collation, 0, strpos($collation, '_'));
+    db_query("ALTER TABLE {hybridauth_identity} MODIFY provider_identifier VARCHAR(32) CHARACTER SET $charset COLLATE {$charset}_general_ci NOT NULL DEFAULT ''");
+    $this->assertEqual(1, $this->countMatchingRows('kATHy'), 'The database matches a case variant while the column uses a case insensitive collation.');
+    // Store an identifier ending in a space the way releases before the fix
+    // did, without hashing it.
+    $padded_owner = $this->drupalCreateUser();
+    $padded_data = array('provider' => 'Google', 'identifier' => 'mallory ');
+    db_insert('hybridauth_identity')
+      ->fields(array(
+        'uid' => $padded_owner->uid,
+        'provider' => 'Google',
+        'provider_identifier' => 'mallory ',
+        'data' => serialize($padded_data),
+      ))
+      ->execute();
+
+    $sandbox = array();
+    module_load_install('hybridauth');
+    hybridauth_update_7007($sandbox);
+
+    $this->assertEqual(0, $this->countMatchingRows('kATHy'), 'The database no longer matches a case variant after the update has run.');
+    $this->assertEqual(1, $this->countMatchingRows('kathy'), 'The stored identifier still matches itself after the update has run.');
+    $identity = $this->loadIdentity('kathy');
+    $this->assertTrue(is_array($identity) && $identity['uid'] == $this->victim->uid, 'The stored identity survived the update.');
+    $identity = $this->loadIdentity('mallory ');
+    $this->assertTrue(is_array($identity) && $identity['uid'] == $padded_owner->uid, 'An identifier stored with a trailing space still loads its identity after the update has run.');
+    $this->assertFalse($this->loadIdentity('mallory'), 'The identifier without the trailing space does not match it after the update has run.');
+  }
+
+  /**
+   * Counts the rows the database itself matches for an identifier.
+   *
+   * This bypasses _hybridauth_identity_load() so that the comparison the
+   * database performs is measured on its own.
+   *
+   * @param string $identifier
+   *   The identifier to compare against.
+   *
+   * @return int
+   *   The number of matching rows.
+   */
+  protected function countMatchingRows($identifier) {
+    return (int) db_query('SELECT COUNT(*) FROM {hybridauth_identity} WHERE provider = :provider AND provider_identifier = :identifier', array(
+      ':provider' => 'Google',
+      ':identifier' => $identifier,
+    ))->fetchField();
+  }
+
+}

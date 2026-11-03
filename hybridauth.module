@@ -1171,7 +1171,12 @@ function _hybridauth_user_login_access_by_uid($uid) {
 }
 
 function _hybridauth_provider_identifier($identifier) {
-  $provider_identifier = (strlen($identifier) > 32) ? md5($identifier . HYBRIDAUTH_HASH_SALT) : $identifier;
+  // Some providers, such as Twitter, report the identifier as an integer.
+  $identifier = (string) $identifier;
+  // MySQL and MariaDB ignore trailing spaces when they compare the column and
+  // enforce its unique key, so an identifier ending in a space is hashed like
+  // an overlong one to keep it distinct from the identifier without them.
+  $provider_identifier = (strlen($identifier) > 32 || substr($identifier, -1) === ' ') ? md5($identifier . HYBRIDAUTH_HASH_SALT) : $identifier;
   return $provider_identifier;
 }
 
@@ -1185,12 +1190,19 @@ function _hybridauth_identity_save($data, $uid = NULL) {
 }
 
 function _hybridauth_identity_load($data) {
+  $provider_identifier = _hybridauth_provider_identifier($data['identifier']);
   $result = db_select('hybridauth_identity', 'ha_id')
     ->fields('ha_id')
     ->condition('provider', $data['provider'], '=')
-    ->condition('provider_identifier', _hybridauth_provider_identifier($data['identifier']), '=')
+    ->condition('provider_identifier', $provider_identifier, '=')
     ->execute()
     ->fetchAssoc();
+  // The column is binary, but the collations MySQL and MariaDB use for it pad
+  // the shorter operand with spaces. Confirm the match in PHP as well, so a
+  // stored identifier never matches one that only differs by trailing spaces.
+  if ($result && $result['provider_identifier'] !== $provider_identifier) {
+    return FALSE;
+  }
   return $result;
 }
 
