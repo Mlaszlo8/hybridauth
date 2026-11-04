@@ -1,7 +1,7 @@
 HybridAuth 7.x-2.x, xxxx-xx-xx (development version)
 -----------------------
 
-HybridAuth 7.x-2.18, xxxx-xx-xx
+HybridAuth 7.x-2.18, 2026-11-04
 -----------------------
 - Security fix: Address an access bypass caused by matching the authentication provider identifier without regard to letter case or trailing whitespace.
 
