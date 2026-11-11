@@ -1,0 +1,143 @@
+<?php
+
+/**
+ * @file
+ * Tests that the HybridAuth token browser escapes social profile data.
+ */
+
+/**
+ * Tests the admin token browser on the user HybridAuth identities page.
+ */
+class HybridAuthTokenBrowserEscapingTestCase extends DrupalWebTestCase {
+
+  /**
+   * The account whose identities are viewed.
+   *
+   * @var object
+   */
+  protected $socialUser;
+
+  /**
+   * The profile data stored on the account, as the module saves it.
+   *
+   * @var array
+   */
+  protected $userTokens;
+
+  /**
+   * The profile data stored on the identity, as the provider returned it.
+   *
+   * @var array
+   */
+  protected $identityData;
+
+  public static function getInfo() {
+    return array(
+      'name' => 'HybridAuth token browser escaping',
+      'description' => 'Tests that profile keys and values shown in the admin token browser on user/%user/hybridauth are escaped, including non-scalar values.',
+      'group' => 'HybridAuth',
+    );
+  }
+
+  public function setUp() {
+    parent::setUp('hybridauth');
+
+    $this->userTokens = array(
+      'provider' => 'Google',
+      'identifier' => 'social-user',
+      'firstName' => 'Kathy',
+      'lastName' => "Tom & Jerry's",
+      'age' => 0,
+      'displayName' => '<script>alert("user-display")</script>',
+      'description' => '<img src="x" onerror="alert(\'user-bio\')">',
+      '<em>user-key</em>' => 'user-key-value',
+      'manual' => array('<b>user-manual</b>'),
+      'location' => (object) array('city' => '<s>user-city</s>'),
+    );
+    $this->identityData = array(
+      'provider' => 'Google',
+      'identifier' => 'social-user',
+      'profileURL' => 'https://example.com/social-user',
+      'lastName' => 'Smith',
+      'webSiteURL' => '"><script>alert("identity-site")</script>',
+      '<em>identity-key</em>' => 'identity-key-value',
+      'emails' => array('<i>identity-email</i>' => (object) array('value' => '<u>identity-nested</u>')),
+    );
+
+    $this->socialUser = $this->drupalCreateUser();
+    $this->socialUser = user_save($this->socialUser, array('data' => array('hybridauth' => $this->userTokens)));
+    _hybridauth_identity_save($this->identityData, $this->socialUser->uid);
+  }
+
+  /**
+   * Views the token browser as a user administrator.
+   */
+  protected function viewTokenBrowser() {
+    $admin = $this->drupalCreateUser(array('administer users'));
+    $this->drupalLogin($admin);
+    $this->drupalGet('user/' . $this->socialUser->uid . '/hybridauth');
+    $this->assertResponse(200, 'The identities page is reachable.');
+    $this->assertText(t('User tokens'), 'The user tokens fieldset is shown.');
+  }
+
+  /**
+   * Tests that user token values are escaped and still readable.
+   */
+  public function testUserTokenValuesEscaped() {
+    $this->viewTokenBrowser();
+    foreach (array('displayName', 'description') as $key) {
+      $value = $this->userTokens[$key];
+      $this->assertNoRaw($value, format_string('The raw @key value is not printed.', array('@key' => $key)));
+      $this->assertRaw(check_plain($value), format_string('The @key value is shown escaped.', array('@key' => $key)));
+    }
+    $this->assertRaw('<td>Kathy</td>', 'A plain value is shown unchanged.');
+    $this->assertRaw('<td>Tom &amp; Jerry&#039;s</td>', 'A value with special characters is escaped once.');
+    $this->assertRaw('<td>0</td>', 'A non-string scalar value is shown.');
+    $this->assertRaw('<td>[user:hybridauth:firstName]</td>', 'A plain token name is shown unchanged.');
+  }
+
+  /**
+   * Tests that user token keys are escaped.
+   */
+  public function testUserTokenKeysEscaped() {
+    $this->viewTokenBrowser();
+    $this->assertNoRaw('[user:hybridauth:<em>user-key</em>]', 'The raw key is not printed in the token name.');
+    $this->assertRaw(check_plain('[user:hybridauth:<em>user-key</em>]'), 'The key is shown escaped in the token name.');
+  }
+
+  /**
+   * Tests that array and object user token values are escaped as one cell.
+   */
+  public function testUserTokenNonScalarValuesEscaped() {
+    $this->viewTokenBrowser();
+    $this->assertNoRaw('<b>user-manual</b>', 'The raw array value is not printed.');
+    $this->assertNoRaw(' 0="', 'The array value is not turned into cell attributes.');
+    $this->assertRaw('<td>' . check_plain(print_r($this->userTokens['manual'], TRUE)) . '</td>', 'The array value is shown escaped as text.');
+    $this->assertNoRaw('<s>user-city</s>', 'The raw object value is not printed.');
+    $this->assertRaw('<td>' . check_plain(print_r($this->userTokens['location'], TRUE)) . '</td>', 'The object value is shown escaped as text.');
+  }
+
+  /**
+   * Tests that identity data keys and values are escaped.
+   */
+  public function testIdentityDataEscaped() {
+    $this->viewTokenBrowser();
+    $value = $this->identityData['webSiteURL'];
+    $this->assertNoRaw($value, 'The raw identity value is not printed.');
+    $this->assertRaw(check_plain($value), 'The identity value is shown escaped.');
+    $this->assertNoRaw('<em>identity-key</em>', 'The raw identity key is not printed.');
+    $this->assertRaw('<td>' . check_plain('<em>identity-key</em>') . '</td>', 'The identity key is shown escaped.');
+    $this->assertRaw('<td>Smith</td>', 'A plain identity value is shown unchanged.');
+  }
+
+  /**
+   * Tests that nested identity data is escaped as one cell.
+   */
+  public function testIdentityNestedDataEscaped() {
+    $this->viewTokenBrowser();
+    $this->assertNoRaw('<i>identity-email</i>', 'The raw nested key is not printed.');
+    $this->assertNoRaw('<u>identity-nested</u>', 'The raw nested value is not printed.');
+    $this->assertRaw('<td>' . check_plain(print_r($this->identityData['emails'], TRUE)) . '</td>', 'The nested value is shown escaped as text.');
+  }
+
+}

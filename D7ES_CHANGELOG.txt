@@ -1,6 +1,10 @@
 HybridAuth 7.x-2.x, xxxx-xx-xx (development version)
 -----------------------
 
+HybridAuth 7.x-2.19, xxxx-xx-xx
+-----------------------
+- Security fix: Address stored cross site scripting in the administrator token browser on the user HybridAuth tab via social profile data.
+
 HybridAuth 7.x-2.18, 2026-11-04
 -----------------------
 - Security fix: Address an access bypass caused by matching the authentication provider identifier without regard to letter case or trailing whitespace.
