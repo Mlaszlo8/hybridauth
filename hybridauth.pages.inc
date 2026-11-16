@@ -738,7 +738,7 @@ function hybridauth_user_identity($account) {
 
       $rows = array();
       foreach ($account->data['hybridauth'] as $key => $value) {
-        $rows[] = array('[user:hybridauth:' . $key . ']', $value);
+        $rows[] = array(check_plain('[user:hybridauth:' . $key . ']'), _hybridauth_token_browser_value($value));
       }
       $build['vtabs']['fset_user_tokens']['tokens'] = array(
         '#theme' => 'table',
@@ -757,7 +757,7 @@ function hybridauth_user_identity($account) {
 
       $rows = array();
       foreach ($data as $key => $value) {
-        $rows[] = array($key, $value);
+        $rows[] = array(check_plain($key), _hybridauth_token_browser_value($value));
       }
       $build['vtabs']['fset_' . $data['provider'] . '_' . $data['identifier']]['tokens'] = array(
         '#theme' => 'table',
@@ -769,6 +769,27 @@ function hybridauth_user_identity($account) {
   }
 
   return $build;
+}
+
+/**
+ * Formats a profile value for a table cell in the admin token browser.
+ *
+ * Profile data comes from the authentication provider or the additional info
+ * form, so it is escaped. Arrays and objects are printed with print_r() and
+ * escaped, since theme_table() would read an array cell as cell data and
+ * attributes, and an object cannot be printed as a string.
+ *
+ * @param mixed $value
+ *   A value from the stored HybridAuth profile data.
+ *
+ * @return string
+ *   The escaped value.
+ */
+function _hybridauth_token_browser_value($value) {
+  if (is_array($value) || is_object($value)) {
+    $value = print_r($value, TRUE);
+  }
+  return check_plain((string) $value);
 }
 
 function hybridauth_user_identity_delete($form, &$form_state, $account, $id) {
