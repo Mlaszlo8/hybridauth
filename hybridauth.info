@@ -7,3 +7,4 @@ dependencies[] = ctools
 files[] = hybridauth_picture_url_security.test
 files[] = tests/hybridauth_identity_matching.test
 files[] = tests/hybridauth_token_browser_escaping.test
+files[] = tests/hybridauth_endpoint_state.test

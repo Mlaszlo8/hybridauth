@@ -9,6 +9,18 @@ function hybridauth_endpoint() {
   hybridauth_session_start();
 
   if ($lib_path = _hybridauth_library_path()) {
+    $request = _hybridauth_endpoint_request();
+    if (!empty($request['hauth_start']) && is_string($request['hauth_start'])) {
+      // The library redirects to the provider and exits, so the state is added
+      // to its redirect on shutdown.
+      drupal_register_shutdown_function('_hybridauth_endpoint_add_state', trim(strip_tags($request['hauth_start'])));
+    }
+    elseif (!empty($request['hauth_done']) && !_hybridauth_endpoint_state_is_valid($request)) {
+      watchdog('hybridauth', 'Refused a @provider response without a valid state.', array('@provider' => $request['hauth_done']), WATCHDOG_WARNING);
+      drupal_set_message(t('There was an error processing your request.'), 'error');
+      _hybridauth_window_close(FALSE);
+    }
+
     try {
       // If Composer install was executed in the Hybridauth library use that
       // autoloader.
@@ -23,6 +35,173 @@ function hybridauth_endpoint() {
   }
 
   return MENU_ACCESS_DENIED;
+}
+
+/**
+ * Returns the endpoint request parameters the way Hybrid_Endpoint reads them.
+ */
+function _hybridauth_endpoint_request() {
+  // $_REQUEST also holds cookies when PHP has no request_order setting.
+  $request = $_POST + drupal_get_query_parameters();
+  if (isset($_SERVER['QUERY_STRING']) && strrpos($_SERVER['QUERY_STRING'], '?')) {
+    parse_str(str_replace('?', '&', $_SERVER['QUERY_STRING']), $request);
+  }
+  return $request;
+}
+
+/**
+ * Returns the OAuth 2 state for a provider in this session.
+ *
+ * @param string $provider_id
+ *   The provider ID, normalized the way the library does.
+ *
+ * @return string
+ *   The state.
+ */
+function _hybridauth_endpoint_state($provider_id) {
+  return drupal_get_token('hybridauth_state:' . $provider_id);
+}
+
+/**
+ * Checks that a provider response carries a state issued to this session.
+ *
+ * OAuth 1 responses cannot carry it and are bound to the session by the
+ * library, so without a state only their parameters are accepted. OpenID
+ * responses carry it in the return URL, which the provider signs.
+ *
+ * @param array $request
+ *   The request parameters as returned by _hybridauth_endpoint_request().
+ *
+ * @return bool
+ *   TRUE if the library may process the response.
+ */
+function _hybridauth_endpoint_state_is_valid(array $request) {
+  if (!is_string($request['hauth_done'])) {
+    return FALSE;
+  }
+  $provider_id = trim(strip_tags($request['hauth_done']));
+  if (isset($request['state']) && is_string($request['state'])) {
+    if ($request['state'] === _hybridauth_endpoint_state($provider_id)) {
+      return TRUE;
+    }
+    // A state set by the provider class is accepted once.
+    if (isset($_SESSION['hybridauth_state'][$provider_id]) && $request['state'] === $_SESSION['hybridauth_state'][$provider_id]) {
+      unset($_SESSION['hybridauth_state'][$provider_id]);
+      return TRUE;
+    }
+  }
+  $allowed = array('q', 'hauth_done', 'oauth_token', 'oauth_verifier', 'authorize', 'denied', 'error', 'error_code', 'error_description', 'error_reason', 'error_uri');
+  foreach (array_keys($_GET + $_POST + $request) as $key) {
+    $key = (string) $key;
+    if (!in_array($key, $allowed, TRUE)) {
+      return FALSE;
+    }
+  }
+  return TRUE;
+}
+
+/**
+ * Shutdown callback: binds the redirect to the provider to the session.
+ *
+ * An OAuth 2 state set by the provider class is kept, as some classes check it,
+ * and is recorded in the session. Otherwise the session state is added to the
+ * OAuth 2 request, or to the return URL when the provider passes it in another
+ * parameter (OpenID, LastFM, Draugiem). OAuth 1 requests are left alone.
+ *
+ * @param string $provider_id
+ *   The provider ID, normalized the way the library does.
+ */
+function _hybridauth_endpoint_add_state($provider_id) {
+  foreach (headers_list() as $header) {
+    if (stripos($header, 'Location:') !== 0) {
+      continue;
+    }
+    list($url, $fragment) = explode('#', trim(substr($header, 9)), 2) + array(1 => NULL);
+    list($path, $query) = explode('?', $url, 2) + array(1 => '');
+    $parts = array();
+    foreach (explode('&', $query) as $part) {
+      list($name, $value) = explode('=', $part, 2) + array(1 => '');
+      $parts[] = array(urldecode($name), urldecode($value), $part);
+    }
+    $state = _hybridauth_endpoint_state($provider_id);
+    $names = array();
+    foreach ($parts as $part) {
+      $names[$part[0]] = $part[1];
+    }
+
+    if (isset($names['response_type']) || isset($names['redirect_uri'])) {
+      if (isset($names['state']) && $names['state'] !== '') {
+        if (headers_sent()) {
+          break;
+        }
+        // The library has already closed the session.
+        session_start();
+        $_SESSION['hybridauth_state'][$provider_id] = $names['state'];
+        session_write_close();
+        return;
+      }
+      $rebuilt = array();
+      foreach ($parts as $part) {
+        if ($part[0] !== 'state') {
+          $rebuilt[] = $part[2];
+        }
+      }
+      $rebuilt[] = 'state=' . rawurlencode($state);
+    }
+    elseif (isset($names['openid.return_to'])) {
+      // The state goes right after hauth.done, ahead of the openid.claimed_id
+      // that OpenID 1 adds, as LightOpenID puts that last when it validates.
+      $rebuilt = array();
+      $found = FALSE;
+      foreach ($parts as $part) {
+        if (!$found && $part[0] === 'openid.return_to') {
+          $return_url = preg_replace('/([?&]hauth[._]done=[^&#]*)/', '$1&state=' . rawurlencode($state), $part[1], 1, $found);
+          $part[2] = rawurlencode($part[0]) . '=' . rawurlencode($return_url);
+        }
+        $rebuilt[] = $part[2];
+      }
+      if (!$found) {
+        return;
+      }
+    }
+    else {
+      $rebuilt = array();
+      $found = FALSE;
+      foreach ($parts as $part) {
+        if (!$found && strpos($part[0], 'openid') !== 0 && preg_match('/[?&]hauth[._]done=/', $part[1])) {
+          $return_url = $part[1];
+          $part[2] = rawurlencode($part[0]) . '=' . rawurlencode($return_url . '&state=' . $state);
+          $found = TRUE;
+        }
+        $rebuilt[] = $part[2];
+      }
+      if (!$found) {
+        return;
+      }
+      // Draugiem signs the return URL with the application key.
+      if (strcasecmp($provider_id, 'Draugiem') === 0) {
+        $config = hybridauth_get_provider_config($provider_id);
+        $app_key = $config['keys']['secret'];
+        if (!isset($names['hash']) || $names['hash'] !== md5($app_key . $return_url)) {
+          watchdog('hybridauth', 'Could not bind the @provider login to the session, the login URL is not signed with the configured key.', array('@provider' => $provider_id), WATCHDOG_ERROR);
+          return;
+        }
+        foreach ($rebuilt as $i => $part) {
+          if (strpos($part, 'hash=') === 0) {
+            $rebuilt[$i] = 'hash=' . md5($app_key . $return_url . '&state=' . $state);
+          }
+        }
+      }
+    }
+    if (headers_sent()) {
+      break;
+    }
+    header('Location: ' . $path . '?' . implode('&', $rebuilt) . (isset($fragment) ? '#' . $fragment : ''), TRUE);
+    return;
+  }
+  if (isset($state) && headers_sent($file, $line)) {
+    watchdog('hybridauth', 'Could not bind the @provider login to the session, output started at %file:%line.', array('@provider' => $provider_id, '%file' => $file, '%line' => $line), WATCHDOG_ERROR);
+  }
 }
 
 /**
@@ -70,10 +249,23 @@ function hybridauth_providers($js, $icon_pack) {
 }
 
 function hybridauth_window_start($provider_id) {
-  // If provider is OpenID, but we don't have the openid_identifier.
-  if ($provider_id == 'OpenID' && !isset($_GET['openid_identifier'])) {
-    $form = drupal_get_form('hybridauth_openid_form');
-    return _hybridauth_window_render_form($form, $provider_id);
+  global $user;
+  $openid_identifier = NULL;
+  if ($provider_id == 'OpenID') {
+    // The OpenID identity is only taken from the submitted form, so that
+    // another site cannot start a login with an identity of its choosing.
+    $form_state = array('no_redirect' => TRUE, 'build_info' => array('args' => array()));
+    $form = drupal_build_form('hybridauth_openid_form', $form_state);
+    if (!empty($form_state['executed'])) {
+      $openid_identifier = $form_state['values']['openid_identifier'];
+      // Anonymous forms have no token, so remember who submitted the form and
+      // only finish the login for that user.
+      hybridauth_session_start();
+      $_SESSION['hybridauth_openid_uid'] = $user->uid;
+    }
+    elseif (!_hybridauth_window_openid_connected()) {
+      return _hybridauth_window_render_form($form, $provider_id);
+    }
   }
 
   // Make sure the session is started, HybridAuth library needs it.
@@ -81,12 +273,41 @@ function hybridauth_window_start($provider_id) {
 
   // Try to get HybridAuth instance.
   if ($hybridauth = hybridauth_get_instance()) {
-    return _hybridauth_window_auth($hybridauth, $provider_id);
+    return _hybridauth_window_auth($hybridauth, $provider_id, $openid_identifier);
   }
   else {
     drupal_set_message(t('There was an error processing your request.'), 'error');
     _hybridauth_window_close(FALSE);
   }
+}
+
+/**
+ * Checks whether the provider has returned from an OpenID login.
+ *
+ * A login is only finished for the user who submitted the OpenID form. A
+ * connection started by anyone else, such as by another site posting the form
+ * before the user logged in, is logged out.
+ *
+ * @return bool
+ *   TRUE if the library has an OpenID login started by the current user.
+ */
+function _hybridauth_window_openid_connected() {
+  global $user;
+  // Without a session there is no login to finish.
+  if (!drupal_session_started()) {
+    return FALSE;
+  }
+  hybridauth_session_start();
+  $hybridauth = hybridauth_get_instance();
+  if (!is_object($hybridauth) || !$hybridauth->isConnectedWith('OpenID')) {
+    return FALSE;
+  }
+  if (isset($_SESSION['hybridauth_openid_uid']) && (int) $_SESSION['hybridauth_openid_uid'] === (int) $user->uid) {
+    return TRUE;
+  }
+  unset($_SESSION['hybridauth_openid_uid']);
+  $hybridauth->getAdapter('OpenID')->logout();
+  return FALSE;
 }
 
 /**
@@ -142,14 +363,14 @@ function _hybridauth_window_close($redirect = TRUE) {
   drupal_exit();
 }
 
-function _hybridauth_window_auth($hybridauth, $provider_id) {
+function _hybridauth_window_auth($hybridauth, $provider_id, $openid_identifier = NULL) {
   $error_code = NULL;
   if (is_object($hybridauth)) {
     $params = array(
       'hauth_return_to' => url('hybridauth/window/' . $provider_id, array('absolute' => TRUE, 'query' => drupal_get_query_parameters())),
     );
-    if (isset($_GET['openid_identifier'])) {
-      $params['openid_identifier'] = $_GET['openid_identifier'];
+    if (isset($openid_identifier)) {
+      $params['openid_identifier'] = $openid_identifier;
     }
     try {
       $adapter = $hybridauth->authenticate($provider_id, $params);
@@ -171,7 +392,7 @@ function _hybridauth_window_auth($hybridauth, $provider_id) {
       // Delete session only if it contains just HybridAuth data.
       $delete_session = TRUE;
       foreach ($_SESSION as $key => $value) {
-        if (substr($key, 0, 4) != 'HA::') {
+        if (substr($key, 0, 4) != 'HA::' && $key !== 'hybridauth_state') {
           $delete_session = FALSE;
         }
       }
@@ -658,15 +879,6 @@ function hybridauth_openid_form($form, &$form_state) {
   );
 
   return $form;
-}
-
-function hybridauth_openid_form_submit($form, &$form_state) {
-  $query = drupal_get_query_parameters() + drupal_get_destination();
-  // Unset destination in global $_GET so that drupal_goto() doesn't use it.
-  unset($_GET['destination']);
-  $query['openid_identifier'] = $form_state['values']['openid_identifier'];
-
-  drupal_goto('hybridauth/window/OpenID', array('query' => $query));
 }
 
 /**

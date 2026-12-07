@@ -1,0 +1,547 @@
+<?php
+
+/**
+ * @file
+ * Tests that provider responses are bound to the session that started them.
+ */
+
+/**
+ * Tests the state parameter on the HybridAuth endpoint.
+ */
+class HybridAuthEndpointStateTestCase extends DrupalWebTestCase {
+
+  /**
+   * Text the stub library prints when it accepts a provider response.
+   */
+  const ACCEPTED = 'Provider response accepted by the library.';
+
+  /**
+   * An OAuth 2 authorization URL without a state, as Google builds it.
+   */
+  const OAUTH2_URL = 'https://accounts.example.com/o/oauth2/auth?client_id=abc&redirect_uri=https%3A%2F%2Fsite.example%2Fhybridauth%2Fendpoint%3Fhauth.done%3DGoogle&response_type=code&scope=email+profile';
+
+  /**
+   * An account that can log in with HybridAuth.
+   *
+   * @var object
+   */
+  protected $victim;
+
+  public static function getInfo() {
+    return array(
+      'name' => 'HybridAuth endpoint state',
+      'description' => 'Tests that a provider response is only accepted with a state issued to the same session.',
+      'group' => 'HybridAuth',
+    );
+  }
+
+  public function setUp() {
+    parent::setUp('hybridauth');
+    user_role_grant_permissions(DRUPAL_ANONYMOUS_RID, array('use hybridauth'));
+    $this->victim = $this->drupalCreateUser(array('use hybridauth'));
+
+    // Stand in for the HybridAuth library: hauth.start redirects to the
+    // configured provider URL and hauth.done reports that the library would
+    // finish the login. The request is read the same way Hybrid_Endpoint
+    // reads it.
+    $directory = 'public://hybridauth_stub';
+    $hybrid = $directory . '/Hybrid';
+    file_prepare_directory($hybrid, FILE_CREATE_DIRECTORY);
+    // Hybrid_Auth::authenticate() reports the OpenID identity it was given and
+    // fails other logins as cancelled.
+    file_put_contents($hybrid . '/Auth.php', '<?php
+class Hybrid_Auth {
+  public function getSessionData() {}
+  public static function isConnectedWith($provider_id) {
+    return !empty($_SESSION["HA::STORE"]["hauth_session." . strtolower($provider_id) . ".is_logged_in"]);
+  }
+  public static function getAdapter($provider_id) {
+    return new Hybrid_Provider_Adapter($provider_id);
+  }
+  public function authenticate($provider_id, $params = array()) {
+    if ($provider_id === "OpenID") {
+      print "OpenID identity: " . (isset($params["openid_identifier"]) ? $params["openid_identifier"] : "none");
+      die();
+    }
+    throw new Exception("Cancelled", 5);
+  }
+}
+class Hybrid_Provider_Adapter {
+  protected $id;
+  public function __construct($provider_id) {
+    $this->id = $provider_id;
+  }
+  public function logout() {
+    unset($_SESSION["HA::STORE"]["hauth_session." . strtolower($this->id) . ".is_logged_in"]);
+  }
+}
+');
+    file_put_contents($directory . '/index.php', '<?php
+$request = $_REQUEST;
+if (isset($_SERVER["QUERY_STRING"]) && strrpos($_SERVER["QUERY_STRING"], "?")) {
+  parse_str(str_replace("?", "&", $_SERVER["QUERY_STRING"]), $request);
+}
+if (!empty($request["hauth_start"])) {
+  $_SESSION["HA::STORE"]["hauth_session.started"] = 1;
+  session_write_close();
+  header("Location: " . variable_get("hybridauth_test_authorize_url", ""));
+  die();
+}
+if (!empty($request["hauth_done"])) {
+  $_SESSION["HA::STORE"]["hauth_session." . strtolower($request["hauth_done"]) . ".is_logged_in"] = 1;
+  session_write_close();
+  print ' . var_export(self::ACCEPTED, TRUE) . ';
+  die();
+}
+');
+    variable_set('hybridauth_library_path', drupal_realpath($directory));
+  }
+
+  /**
+   * Starts a login and returns the URL the endpoint redirects to.
+   *
+   * @param string $authorize_url
+   *   The provider URL the library redirects to.
+   * @param string $provider
+   *   The provider ID.
+   *
+   * @return string
+   *   The Location header sent by the endpoint.
+   */
+  protected function startLogin($authorize_url = self::OAUTH2_URL, $provider = 'Google') {
+    variable_set('hybridauth_test_authorize_url', $authorize_url);
+    // Inspect the redirect to the provider instead of following it.
+    variable_set('simpletest_maximum_redirects', 0);
+    $this->drupalGet('hybridauth/endpoint', array('query' => array('hauth.start' => $provider)));
+    variable_del('simpletest_maximum_redirects');
+    $this->assertResponse(302, 'The endpoint redirects to the provider.');
+    return (string) $this->drupalGetHeader('location');
+  }
+
+  /**
+   * Returns the query parameters of a URL.
+   *
+   * @param string $url
+   *   The URL.
+   *
+   * @return array
+   *   The query parameters.
+   */
+  protected function queryOf($url) {
+    $query = array();
+    parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+    return $query;
+  }
+
+  /**
+   * Sends a provider response to the endpoint.
+   *
+   * @param array $query
+   *   The parameters the provider appends to the return URL.
+   * @param string $provider
+   *   The provider ID.
+   */
+  protected function finishLogin(array $query, $provider = 'Google') {
+    $this->drupalGet('hybridauth/endpoint', array('query' => array('hauth.done' => $provider) + $query));
+  }
+
+  /**
+   * Continues in a new browser without the cookies of the current one.
+   */
+  protected function newBrowser() {
+    $this->curlClose();
+    file_unmanaged_delete($this->cookieFile);
+    $this->session_id = NULL;
+  }
+
+  /**
+   * Asserts that the library processed a provider response.
+   *
+   * @param string $message
+   *   The assertion message.
+   */
+  protected function assertAccepted($message) {
+    $this->assertText(self::ACCEPTED, $message);
+  }
+
+  /**
+   * Asserts that the endpoint refused a provider response.
+   *
+   * @param string $message
+   *   The assertion message.
+   */
+  protected function assertRejected($message) {
+    $this->assertNoText(self::ACCEPTED, $message);
+    $this->assertText('Closing...', 'The login window is closed as for other login errors.');
+  }
+
+  /**
+   * Tests that the state is added to an OAuth 2 authorization request.
+   */
+  public function testStateAddedToAuthorizationRequest() {
+    $this->drupalLogin($this->victim);
+    $location = $this->startLogin();
+    $this->assertIdentical(strpos($location, self::OAUTH2_URL . '&state='), 0, 'The state is appended and the provider parameters are kept as they were.');
+    $query = $this->queryOf($location);
+    $this->assertTrue(!empty($query['state']), 'The authorization request carries a state.');
+
+    // An empty state set by the provider class is replaced.
+    $url = 'https://api.pinterest.example/oauth/?response_type=code&state=&client_id=abc#login';
+    $location = $this->startLogin($url, 'Pinterest');
+    $this->assertIdentical(strpos($location, 'https://api.pinterest.example/oauth/?response_type=code&client_id=abc&state='), 0, 'The empty state is replaced.');
+    $this->assertIdentical(substr($location, -6), '#login', 'The fragment is kept.');
+  }
+
+  /**
+   * Tests that a state set by the provider class is kept and accepted once.
+   */
+  public function testProviderStateKept() {
+    $this->drupalLogin($this->victim);
+    $url = 'https://www.linkedin.example/oauth/v2/authorization?client_id=abc&state=provider-state&response_type=code';
+    $this->assertIdentical($this->startLogin($url, 'LinkedIn'), $url, 'The provider state is not changed.');
+
+    $this->finishLogin(array('code' => 'attacker'), 'LinkedIn');
+    $this->assertRejected('A forged response is refused while the provider state is pending.');
+    $this->finishLogin(array('code' => 'abc', 'state' => 'provider-state'), 'LinkedIn');
+    $this->assertAccepted('The provider state is accepted on return.');
+    $this->finishLogin(array('code' => 'abc', 'state' => 'provider-state'), 'LinkedIn');
+    $this->assertRejected('The provider state is only accepted once.');
+
+    // The provider state is bound to the provider it was issued for.
+    $this->startLogin($url, 'LinkedIn');
+    $this->finishLogin(array('code' => 'abc', 'state' => 'provider-state'));
+    $this->assertRejected('The provider state of another provider is refused.');
+
+    // The provider state is bound to the session.
+    $this->startLogin($url, 'LinkedIn');
+    $this->drupalLogout();
+    $this->finishLogin(array('code' => 'abc', 'state' => 'provider-state'), 'LinkedIn');
+    $this->assertRejected('The provider state of another session is refused.');
+  }
+
+  /**
+   * Tests that OAuth 1 requests are left alone.
+   */
+  public function testOtherProtocolsUnchanged() {
+    $this->drupalLogin($this->victim);
+    $url = 'https://api.twitter.example/oauth/authenticate?oauth_token=abc';
+    $this->assertIdentical($this->startLogin($url, 'Twitter'), $url, 'An OAuth 1 authorization request is not changed.');
+  }
+
+  /**
+   * Starts an OpenID login and returns the state in its return URL.
+   *
+   * @param string $provider
+   *   The provider ID.
+   *
+   * @return string
+   *   The state.
+   */
+  protected function startOpenIdLogin($provider = 'OpenID') {
+    $url = 'https://op.example/server?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&openid.mode=checkid_setup&openid.return_to=https%3A%2F%2Fsite.example%2Fhybridauth%2Fendpoint%3Fhauth.done%3D' . $provider;
+    $query = $this->queryOf($this->startLogin($url, $provider));
+    $return = $this->queryOf($query['openid_return_to']);
+    return isset($return['state']) ? $return['state'] : '';
+  }
+
+  /**
+   * Tests that the state is added to the OpenID return URL, which is signed.
+   */
+  public function testStateAddedToOpenIdReturnUrl() {
+    $this->drupalLogin($this->victim);
+    $url = 'https://op.example/server?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0&openid.mode=checkid_setup&openid.return_to=https%3A%2F%2Fsite.example%2Fhybridauth%2Fendpoint%3Fhauth.done%3DOpenID&openid.realm=https%3A%2F%2Fsite.example';
+    $query = $this->queryOf($this->startLogin($url, 'OpenID'));
+    $return = $this->queryOf($query['openid_return_to']);
+    $this->assertTrue(!empty($return['state']) && $return['hauth_done'] === 'OpenID', 'The state is added to the OpenID return URL.');
+    $this->assertEqual($query['openid_realm'], 'https://site.example', 'The other OpenID parameters are kept.');
+
+    // OpenID 1 adds the claimed identity to the return URL, and LightOpenID
+    // adds it back after the other parameters when it validates the response.
+    $url = 'https://op.example/server?openid.return_to=https%3A%2F%2Fsite.example%2Fhybridauth%2Fendpoint%3Fhauth.done%3DOpenID%26openid.claimed_id%3Dhttps%3A%2F%2Fme.example%2F&openid.mode=checkid_setup';
+    $query = $this->queryOf($this->startLogin($url, 'OpenID'));
+    $this->assertIdentical(strpos($query['openid_return_to'], 'https://site.example/hybridauth/endpoint?hauth.done=OpenID&state='), 0, 'The state follows hauth.done.');
+    $this->assertIdentical(substr($query['openid_return_to'], -38), '&openid.claimed_id=https://me.example/', 'The claimed identity stays last.');
+
+    $state = $this->startOpenIdLogin();
+    $this->finishLogin(array('state' => $state, 'openid.mode' => 'id_res', 'openid.claimed_id' => 'https://me.example/'), 'OpenID');
+    $this->assertAccepted('An OpenID response with the issued state is accepted.');
+    $state = $this->startOpenIdLogin('AOL');
+    $this->finishLogin(array('state' => $state, 'openid.mode' => 'id_res'), 'AOL');
+    $this->assertAccepted('An AOL OpenID response with the issued state is accepted.');
+  }
+
+  /**
+   * Tests that an OpenID response without the state of the session is refused.
+   */
+  public function testForgedOpenIdResponseRejected() {
+    $attacker = $this->startOpenIdLogin();
+
+    $this->newBrowser();
+    $this->drupalLogin($this->victim);
+    foreach (array('OpenID', 'AOL', 'Steam') as $provider) {
+      $this->finishLogin(array('openid.mode' => 'id_res', 'openid.claimed_id' => 'https://attacker.example/'), $provider);
+      $this->assertRejected(format_string('An @provider response without a state is refused.', array('@provider' => $provider)));
+    }
+    $this->finishLogin(array('state' => $attacker, 'openid.mode' => 'id_res', 'openid.claimed_id' => 'https://attacker.example/'), 'OpenID');
+    $this->assertRejected('An OpenID response with the state of another session is refused.');
+
+    // No OpenID login was finished, so the window asks for an identity.
+    $this->drupalGet('hybridauth/window/OpenID');
+    $this->assertNoText('OpenID identity:', 'The window does not finish a forged login.');
+    $this->assertFieldByName('openid_identifier', '', 'The OpenID form is shown.');
+  }
+
+  /**
+   * Tests that the state is added to a return URL passed as a parameter.
+   */
+  public function testStateAddedToReturnUrl() {
+    $this->drupalLogin($this->victim);
+    $url = 'https://www.last.fm.example/api/auth/?api_key=abc&cb=https%3A%2F%2Fsite.example%2Fhybridauth%2Fendpoint%3Fhauth.done%3DLastFM';
+    $query = $this->queryOf($this->startLogin($url, 'LastFM'));
+    $return = $this->queryOf($query['cb']);
+    $this->assertEqual($query['api_key'], 'abc', 'The other provider parameters are kept.');
+    $this->assertTrue(!empty($return['state']) && $return['hauth_done'] === 'LastFM', 'The state is added to the return URL.');
+
+    $this->finishLogin(array('token' => 'abc', 'state' => $return['state']), 'LastFM');
+    $this->assertAccepted('A LastFM token with the issued state is accepted.');
+  }
+
+  /**
+   * Tests that a response with the state of the session is accepted.
+   */
+  public function testResponseWithSessionStateAccepted() {
+    // Anonymous login.
+    $query = $this->queryOf($this->startLogin());
+    $this->finishLogin(array('code' => 'abc', 'state' => $query['state']));
+    $this->assertAccepted('An anonymous login with the issued state is accepted.');
+
+    // Adding an identity to a logged in account.
+    $this->drupalLogin($this->victim);
+    $query = $this->queryOf($this->startLogin());
+    $this->finishLogin(array('code' => 'abc', 'state' => $query['state']));
+    $this->assertAccepted('Adding an identity with the issued state is accepted.');
+
+    // Hybrid_Endpoint reads hauth.done=Google?code=... as separate parameters.
+    $endpoint = url('hybridauth/endpoint', array('absolute' => TRUE));
+    $separator = strpos($endpoint, '?') === FALSE ? '?' : '&';
+    $this->drupalGet($endpoint . $separator . 'hauth.done=Google?code=abc&state=' . rawurlencode($query['state']));
+    $this->assertAccepted('The issued state is accepted inside the hauth.done value.');
+  }
+
+  /**
+   * Tests that OAuth 1 and error responses still reach the library.
+   */
+  public function testStatelessResponsesPassThrough() {
+    $this->drupalLogin($this->victim);
+    $this->finishLogin(array('error' => 'access_denied', 'error_description' => 'Cancelled'));
+    $this->assertAccepted('A cancelled OAuth 2 login is handed to the library.');
+    $this->finishLogin(array('oauth_token' => 'abc', 'oauth_verifier' => 'def'), 'Twitter');
+    $this->assertAccepted('An OAuth 1 response is handed to the library.');
+    $this->finishLogin(array('oauth_token' => 'abc', 'authorize' => '1'), 'Goodreads');
+    $this->assertAccepted('A Goodreads OAuth 1 response is handed to the library.');
+    $this->finishLogin(array('denied' => 'abc'), 'Twitter');
+    $this->assertAccepted('A cancelled OAuth 1 login is handed to the library.');
+  }
+
+  /**
+   * Tests that a response forged with another session's credentials is refused.
+   */
+  public function testForgedResponseRejected() {
+    // The attacker starts a login in their own session and keeps the state.
+    $attacker = $this->queryOf($this->startLogin());
+
+    // An anonymous victim in a browser of their own.
+    $this->newBrowser();
+    $this->finishLogin(array('code' => 'attacker'));
+    $this->assertRejected('A code without a state is refused for an anonymous visitor.');
+    $this->finishLogin(array('code' => 'attacker', 'state' => $attacker['state']));
+    $this->assertRejected('A code with the state of another session is refused for an anonymous visitor.');
+
+    // A logged in victim.
+    $this->drupalLogin($this->victim);
+    $this->finishLogin(array('code' => 'attacker'));
+    $this->assertRejected('A code without a state is refused.');
+    $this->finishLogin(array('code' => 'attacker', 'state' => ''));
+    $this->assertRejected('A code with an empty state is refused.');
+    $this->finishLogin(array('code' => 'attacker', 'state' => 'guess'));
+    $this->assertRejected('A code with a wrong state is refused.');
+    $this->finishLogin(array('code' => 'attacker', 'state' => $attacker['state']));
+    $this->assertRejected('A code with the state of another session is refused.');
+    $this->finishLogin(array('code' => 'attacker', 'state' => array($attacker['state'])));
+    $this->assertRejected('A code with a state array is refused.');
+
+    // The victim has started a login, which does not help a forged response.
+    $this->startLogin();
+    $this->finishLogin(array('code' => 'attacker', 'state' => $attacker['state']));
+    $this->assertRejected('A forged response is refused while a login is pending.');
+
+    // A state issued for another provider.
+    $other = $this->queryOf($this->startLogin(self::OAUTH2_URL, 'Live'));
+    $this->finishLogin(array('code' => 'attacker', 'state' => $other['state']));
+    $this->assertRejected('A code with the state of another provider is refused.');
+  }
+
+  /**
+   * Tests that credentials other than an OAuth 2 code need a state.
+   */
+  public function testForgedTokensRejected() {
+    $this->drupalLogin($this->victim);
+    // Twitter reverse auth takes the access token from the request.
+    $this->finishLogin(array('oauth_token' => 'attacker', 'oauth_token_secret' => 'attacker'), 'Twitter');
+    $this->assertRejected('An OAuth 1 access token in the request is refused.');
+    $this->finishLogin(array('access_token' => 'attacker'), 'Pinterest');
+    $this->assertRejected('An access token in the request is refused.');
+    $this->finishLogin(array('token' => 'attacker'), 'LastFM');
+    $this->assertRejected('A LastFM token in the request is refused.');
+    $this->finishLogin(array('openid.mode' => 'id_res', 'code' => 'attacker'), 'OpenID');
+    $this->assertRejected('A code next to OpenID parameters is refused.');
+  }
+
+  /**
+   * Tests that a code hidden from $_GET is refused.
+   */
+  public function testForgedResponseVariantsRejected() {
+    $this->drupalLogin($this->victim);
+    $endpoint = url('hybridauth/endpoint', array('absolute' => TRUE));
+    $separator = strpos($endpoint, '?') === FALSE ? '?' : '&';
+
+    // Hybrid_Endpoint reads hauth.done=Google?code=... as a code parameter.
+    $this->drupalGet($endpoint . $separator . 'hauth.done=Google?code=attacker');
+    $this->assertRejected('A code inside the hauth.done value is refused.');
+
+    // A code in the request body.
+    $this->curlExec(array(
+      CURLOPT_URL => $endpoint . $separator . 'hauth.done=Google',
+      CURLOPT_POST => TRUE,
+      CURLOPT_POSTFIELDS => 'code=attacker',
+    ));
+    $this->assertRejected('A code in the request body is refused.');
+
+    // Hybrid_Endpoint handles hauth.start first, so a code next to it is never
+    // processed as a response.
+    variable_set('hybridauth_test_authorize_url', self::OAUTH2_URL);
+    variable_set('simpletest_maximum_redirects', 0);
+    $this->drupalGet('hybridauth/endpoint', array('query' => array('hauth.start' => 'Google', 'hauth.done' => 'Google', 'code' => 'attacker')));
+    variable_del('simpletest_maximum_redirects');
+    $this->assertNoText(self::ACCEPTED, 'A code next to hauth.start is not processed.');
+  }
+
+  /**
+   * Tests that cookies in $_REQUEST do not make a response look forged.
+   */
+  public function testCookiesInRequestIgnored() {
+    module_load_include('inc', 'hybridauth', 'hybridauth.pages');
+    $saved = array($_GET, $_POST, $_REQUEST, isset($_SERVER['QUERY_STRING']) ? $_SERVER['QUERY_STRING'] : NULL);
+    // PHP without a request_order setting adds cookies to $_REQUEST.
+    $cookies = array('SESS' . $this->randomName() => $this->randomName(), 'has_js' => '1');
+
+    $_GET = array('q' => 'hybridauth/endpoint', 'hauth_done' => 'Twitter', 'oauth_token' => 'abc', 'oauth_verifier' => 'def');
+    $_POST = array();
+    $_REQUEST = $_GET + $cookies;
+    $_SERVER['QUERY_STRING'] = 'q=hybridauth/endpoint&hauth.done=Twitter&oauth_token=abc&oauth_verifier=def';
+    $request = _hybridauth_endpoint_request();
+    $this->assertFalse(isset($request['has_js']), 'Cookies are not read as request parameters.');
+    $this->assertTrue(_hybridauth_endpoint_state_is_valid($request), 'An OAuth 1 response is accepted with cookies in $_REQUEST.');
+
+    $state = _hybridauth_endpoint_state('OpenID');
+    $_GET = array('q' => 'hybridauth/endpoint', 'hauth_done' => 'OpenID', 'state' => $state, 'openid_mode' => 'id_res');
+    $_REQUEST = $_GET + $cookies;
+    $_SERVER['QUERY_STRING'] = 'q=hybridauth/endpoint&hauth.done=OpenID&state=' . $state . '&openid.mode=id_res';
+    $this->assertTrue(_hybridauth_endpoint_state_is_valid(_hybridauth_endpoint_request()), 'An OpenID response is accepted with cookies in $_REQUEST.');
+
+    // Hybrid_Endpoint reads hauth.done=Google?code=... as separate parameters.
+    $_GET = array('q' => 'hybridauth/endpoint', 'hauth_done' => 'Google?code=attacker');
+    $_REQUEST = $_GET + $cookies;
+    $_SERVER['QUERY_STRING'] = 'q=hybridauth/endpoint&hauth.done=Google?code=attacker';
+    $request = _hybridauth_endpoint_request();
+    $this->assertEqual($request['code'], 'attacker', 'A code inside the hauth.done value is read as Hybrid_Endpoint reads it.');
+    $this->assertFalse(_hybridauth_endpoint_state_is_valid($request), 'A code inside the hauth.done value is refused.');
+
+    $_GET = array('q' => 'hybridauth/endpoint', 'hauth_done' => 'Google');
+    $_POST = array('code' => 'attacker');
+    $_REQUEST = $_POST + $_GET + $cookies;
+    $_SERVER['QUERY_STRING'] = 'q=hybridauth/endpoint&hauth.done=Google';
+    $request = _hybridauth_endpoint_request();
+    $this->assertEqual($request['code'], 'attacker', 'A code in the request body is read.');
+    $this->assertFalse(_hybridauth_endpoint_state_is_valid($request), 'A code in the request body is refused.');
+
+    list($_GET, $_POST, $_REQUEST, $_SERVER['QUERY_STRING']) = $saved;
+  }
+
+  /**
+   * Tests that the Draugiem login URL keeps a valid hash with the state.
+   */
+  public function testDraugiemHashRecomputed() {
+    variable_set('hybridauth_provider_Draugiem_keys_secret', 'app-key');
+    $this->drupalLogin($this->victim);
+    $redirect = 'https://site.example/hybridauth/endpoint?hauth.done=Draugiem';
+    $url = 'https://api.draugiem.example/authorize/?app=15&hash=' . md5('app-key' . $redirect) . '&redirect=' . urlencode($redirect);
+    $query = $this->queryOf($this->startLogin($url, 'Draugiem'));
+    $return = $this->queryOf($query['redirect']);
+    $this->assertTrue(!empty($return['state']) && $return['hauth_done'] === 'Draugiem', 'The state is added to the return URL.');
+    $this->assertEqual($query['app'], '15', 'The other provider parameters are kept.');
+    $this->assertEqual($query['hash'], md5('app-key' . $query['redirect']), 'The hash matches the return URL with the state.');
+
+    $this->finishLogin(array('dr_auth_code' => 'abc', 'state' => $return['state']), 'Draugiem');
+    $this->assertAccepted('A Draugiem response with the issued state is accepted.');
+
+    // A login URL signed with another key is not changed.
+    $url = 'https://api.draugiem.example/authorize/?app=15&hash=' . md5('other-key' . $redirect) . '&redirect=' . urlencode($redirect);
+    $this->assertIdentical($this->startLogin($url, 'Draugiem'), $url, 'A login URL signed with another key is not changed.');
+  }
+
+  /**
+   * Tests that the OpenID identity is only taken from the submitted form.
+   */
+  public function testOpenIdIdentifierFromFormOnly() {
+    $this->drupalLogin($this->victim);
+    $this->drupalGet('hybridauth/window/OpenID', array('query' => array('openid_identifier' => 'https://attacker.example/')));
+    $this->assertNoText('OpenID identity:', 'An identity in the URL does not start a login.');
+    $this->assertFieldByName('openid_identifier', '', 'The OpenID form is shown instead.');
+
+    $this->drupalPost('hybridauth/window/OpenID', array('openid_identifier' => 'https://me.example/'), t('Submit'));
+    $this->assertText('OpenID identity: https://me.example/', 'The submitted identity starts the login.');
+
+    // The provider returns through the endpoint to the window.
+    $state = $this->startOpenIdLogin();
+    $this->finishLogin(array('state' => $state, 'openid.mode' => 'id_res'), 'OpenID');
+    $this->drupalGet('hybridauth/window/OpenID');
+    $this->assertText('OpenID identity: none', 'The window finishes a login in progress without the form.');
+  }
+
+  /**
+   * Tests that a login started by another user is not finished for this one.
+   */
+  public function testOpenIdLoginBoundToSubmittingUser() {
+    // Another site submits the form for an anonymous visitor with its own OP,
+    // and the login stops short of creating a session for its identity.
+    $this->drupalPost('hybridauth/window/OpenID', array('openid_identifier' => 'https://attacker.example/'), t('Submit'));
+    $this->assertText('OpenID identity: https://attacker.example/', 'The forged form starts a login.');
+    $state = $this->startOpenIdLogin();
+    $this->finishLogin(array('state' => $state, 'openid.mode' => 'id_res'), 'OpenID');
+
+    // The visitor then logs in and the other site opens the window.
+    $this->drupalLogin($this->victim);
+    $this->drupalGet('hybridauth/window/OpenID');
+    $this->assertNoText('OpenID identity:', 'The login started before logging in is not finished.');
+    $this->assertFieldByName('openid_identifier', '', 'The OpenID form is shown.');
+
+    // The forged connection was logged out, so a login the user starts is not
+    // finished with it.
+    $this->drupalPost('hybridauth/window/OpenID', array('openid_identifier' => 'https://me.example/'), t('Submit'));
+    $this->drupalGet('hybridauth/window/OpenID');
+    $this->assertNoText('OpenID identity:', 'The forged OpenID connection was logged out.');
+  }
+
+  /**
+   * Tests that a failed anonymous login still deletes its session.
+   */
+  public function testFailedLoginSessionDeleted() {
+    $url = 'https://www.linkedin.example/oauth/v2/authorization?client_id=abc&state=provider-state&response_type=code';
+    $this->startLogin($url, 'LinkedIn');
+    $this->assertEqual(db_query('SELECT COUNT(*) FROM {sessions} WHERE uid = 0')->fetchField(), 1, 'The login started an anonymous session.');
+    $this->drupalGet('hybridauth/window/LinkedIn');
+    $this->assertEqual(db_query('SELECT COUNT(*) FROM {sessions} WHERE uid = 0')->fetchField(), 0, 'The failed login deleted the anonymous session.');
+  }
+
+}
