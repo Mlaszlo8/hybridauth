@@ -1,7 +1,7 @@
 HybridAuth 7.x-2.x, xxxx-xx-xx (development version)
 -----------------------
 
-HybridAuth 7.x-2.19, xxxx-xx-xx
+HybridAuth 7.x-2.19, 2026-12-09
 -----------------------
 - Security fix: Address stored cross site scripting in the administrator token browser on the user HybridAuth tab via social profile data.
 - Security: Addresses account takeover via cross site request forgery on the social login provider callback.
