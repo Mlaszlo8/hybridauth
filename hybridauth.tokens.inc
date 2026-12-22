@@ -14,11 +14,6 @@ function hybridauth_token_info() {
     'description' => t('Information about the user from HybridAuth library.'),
     'needs-data' => 'user',
   );
-  /*$types['hybridauth2'] = array(
-   'name' => t('HybridAuth data'),
-   'description' => t('Information about the user from HybridAuth library.'),
-   'needs-data' => 'user',
-   );*/
 
   $tokens = array();
   $tokens['user']['hybridauth'] = array(
@@ -32,18 +27,15 @@ function hybridauth_token_info() {
       'name' => $value,
       'description' => $value . ' ' . t('provided by HybridAuth library.'),
     );
-    /*$tokens['hybridauth2'][$key] = array(
-     'name' => $value,
-     'description' => $value . ' ' . t('provided by HybridAuth library.'),
-     );*/
   }
-  /*foreach (hybridauth_providers_list() as $key => $value) {
-   $tokens['hybridauth'][$key] = array(
-   'name' => $value,
-   'description' => $value . t(' information through HybridAuth library.'),
-   'type' => 'hybridauth2',
-   );
-   }*/
+  foreach (hybridauth_providers_list() as $key => $value) {
+    $provider_name = $value['name'] ?? $key;
+    $tokens['hybridauth'][$key] = array(
+      'name' => $provider_name,
+      'description' => $provider_name . t(' information through HybridAuth library.'),
+      'type' => 'hybridauth',
+    );
+  }
 
   return array(
     'types' => $types,
@@ -61,7 +53,11 @@ function hybridauth_tokens($type, $tokens, array $data = array(), array $options
   if ($type == 'user' && !empty($data['user'])) {
     if (!empty($data['user']->data['hybridauth'])) {
       $hybridauth_tokens = token_find_with_prefix($tokens, 'hybridauth');
-      $replacements += token_generate('hybridauth', $hybridauth_tokens, array('hybridauth' => $data['user']->data['hybridauth']), $options);
+      $data = array(
+        'user' => $data['user'],
+        'hybridauth' => $data['user']->data['hybridauth'],
+      );
+      $replacements += token_generate('hybridauth', $hybridauth_tokens, $data, $options);
     }
   }
 

@@ -42,6 +42,9 @@ function hybridauth_ulogin_migrate_form_submit($form, &$form_state) {
   batch_set($batch);
 }
 
+/**
+ *
+ */
 function _hybridauth_ulogin_batch_operation(&$context) {
   if (empty($context['sandbox'])) {
     $context['sandbox']['progress'] = 0;
@@ -62,6 +65,9 @@ function _hybridauth_ulogin_batch_operation(&$context) {
   }
 }
 
+/**
+ *
+ */
 function _hybridauth_ulogin_finished_callback($success, $results, $operations) {
   if ($success) {
     backdrop_set_message(format_plural(count($results), 'Processed 1 uLogin identity.', 'Processed @count uLogin identities.'));
@@ -71,6 +77,9 @@ function _hybridauth_ulogin_finished_callback($success, $results, $operations) {
   }
 }
 
+/**
+ *
+ */
 function _hybridauth_ulogin_identities_count() {
   $result = 0;
   if (db_table_exists('ulogin_identity')) {
@@ -83,6 +92,9 @@ function _hybridauth_ulogin_identities_count() {
   return $result;
 }
 
+/**
+ *
+ */
 function _hybridauth_ulogin_identities($start = 0, $limit = 5) {
   $result = db_select('ulogin_identity', 'ul_id')
     ->fields('ul_id')
@@ -92,6 +104,9 @@ function _hybridauth_ulogin_identities($start = 0, $limit = 5) {
   return $result;
 }
 
+/**
+ *
+ */
 function _hybridauth_ulogin_identity_process($ulogin_identity) {
   // If no network to provider mapping - then skip this identity.
   if ($provider = _hybridauth_ulogin_provider_convert($ulogin_identity->network)) {
@@ -105,12 +120,15 @@ function _hybridauth_ulogin_identity_process($ulogin_identity) {
 
     $account = user_load($ulogin_identity->uid);
     if (!empty($account->data['ulogin'])) {
-      $edit['data']['hybridauth'] = $hybridauth_data;
-      user_save($account, $edit);
+      $account->data['hybridauth'] = $hybridauth_data;
+      user_save($account);
     }
   }
 }
 
+/**
+ *
+ */
 function _hybridauth_ulogin_providers_map() {
   $providers_map = &backdrop_static(__FUNCTION__, NULL);
   if (!isset($providers_map)) {
@@ -139,6 +157,9 @@ function _hybridauth_ulogin_providers_map() {
   return $providers_map;
 }
 
+/**
+ *
+ */
 function _hybridauth_ulogin_provider_convert($ulogin_network_key) {
   $providers_map = _hybridauth_ulogin_providers_map();
 
@@ -149,6 +170,9 @@ function _hybridauth_ulogin_provider_convert($ulogin_network_key) {
   return FALSE;
 }
 
+/**
+ *
+ */
 function _hybridauth_ulogin_data_map() {
   $data_map = &backdrop_static(__FUNCTION__, NULL);
   if (!isset($data_map)) {
@@ -180,6 +204,9 @@ function _hybridauth_ulogin_data_map() {
   return $data_map;
 }
 
+/**
+ *
+ */
 function _hybridauth_ulogin_data_convert($ulogin_data) {
   $data_map = _hybridauth_ulogin_data_map();
   $hybridauth_data = array();

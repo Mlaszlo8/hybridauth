@@ -1,0 +1,5 @@
+type = module
+name = HybridAuth Endpoint State
+description = Test module to provide autoloading for the HybridAuth stub.
+package = Testing
+hidden = 1

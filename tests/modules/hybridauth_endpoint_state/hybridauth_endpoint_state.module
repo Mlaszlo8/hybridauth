@@ -1,0 +1,15 @@
+<?php
+/**
+ * @file
+ * Test module to provide autoloading for the HybridAuth stub.
+ */
+
+/**
+ * Implements hook_autoload_info().
+ */
+function hybridauth_endpoint_state_autoload_info() {
+  return array(
+    'Hybridauth\Hybridauth' =>  'includes/hybridauth_stub.php',
+    'Hybridauth\Adapter' => 'includes/hybridauth_stub.php',
+  );
+}

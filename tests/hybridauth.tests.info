@@ -3,3 +3,21 @@ name = HybridAuth picture URL security test
 description = Validates URL scheme whitelist and Content-Type guard from the SSRF-hardening patch.
 group = HybridAuth
 file = hybridauth_picture_url_security.test
+
+[HybridAuthEndpointStateTestCase]
+name = HybridAuth endpoint state test
+description = Tests that a provider response is only accepted with a state issued to the same session.
+group = HybridAuth
+file = hybridauth_endpoint_state.test
+
+[HybridAuthIdentityMatchingTestCase]
+name = HybridAuth identity matching test
+description = Tests that a provider identifier is matched case sensitively and without padding, so that a distinct external identity cannot load the identity of another user.
+group = HybridAuth
+file = hybridauth_identity_matching.test
+
+[HybridAuthTokenBrowserEscapingTestCase]
+name = HybridAuth token browser escaping test
+description = Tests that profile keys and values shown in the admin token browser on user/%user/hybridauth are escaped, including non-scalar values.
+group = HybridAuth
+file = hybridauth_token_browser_escaping.test

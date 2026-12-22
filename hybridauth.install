@@ -88,6 +88,7 @@ function hybridauth_schema() {
         'description' => 'The authentication provider UID for this HybridAuth identity.',
         'type' => 'varchar',
         'length' => 32,
+        'binary' => TRUE,
         'not null' => TRUE,
         'default' => '',
       ),
@@ -248,4 +249,30 @@ function hybridauth_update_1001() {
   $new_register_setting = $registration_values[$old_register_setting] ?? 'core';
   $config->set('hybridauth_register', $new_register_setting);
   $config->save();
+}
+
+/**
+ * Make hybridauth_identity.provider_identifier case sensitive on MySQL/MariaDB.
+ *
+ * PostgreSQL and SQLite already compare the column case sensitively, so the
+ * binary flag changes nothing there.
+ */
+function hybridauth_update_7007(&$sandbox) {
+  $schema = hybridauth_schema();
+  db_change_field('hybridauth_identity', 'provider_identifier', 'provider_identifier', $schema['hybridauth_identity']['fields']['provider_identifier']);
+
+  // Identifiers ending in a space are now stored hashed, so convert the ones
+  // that were stored as they are.
+  $result = db_select('hybridauth_identity', 'ha_id')
+    ->fields('ha_id', array('id', 'provider_identifier'))
+    ->condition('provider_identifier', '%' . db_like(' '), 'LIKE')
+    ->execute();
+  foreach ($result as $row) {
+    db_update('hybridauth_identity')
+      ->fields(array('provider_identifier' => _hybridauth_provider_identifier($row->provider_identifier)))
+      ->condition('id', $row->id)
+      ->execute();
+  }
+
+  return t('The provider identifier column is now matched case sensitively and identifiers that end in a space are stored hashed. This changes MySQL and MariaDB sites only, as PostgreSQL and SQLite already compared the column case sensitively.');
 }

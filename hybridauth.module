@@ -180,7 +180,6 @@ function hybridauth_user_login(&$edit, $account) {
       $hybridauth_session_data_current = $_SESSION['HYBRIDAUTH::STORAGE'];
       $hybridauth_session_data = array_merge($hybridauth_session_data, $hybridauth_session_data_current);
     }
-    // Call Hybrid_Auth::restoreSessionData() to set stored data.
     $_SESSION['HYBRIDAUTH::STORAGE'] = $hybridauth_session_data;
     _hybridauth_session_save(serialize($hybridauth_session_data), $account->uid);
   }
@@ -192,7 +191,6 @@ function hybridauth_user_login(&$edit, $account) {
 function hybridauth_user_logout($account) {
   // Try to get HybridAuth instance.
   if ($hybridauth = hybridauth_get_instance()) {
-    // Call Hybrid_Auth::getSessionData() to get stored data.
     if (array_key_exists('HYBRIDAUTH::STORAGE', $_SESSION)) {
       _hybridauth_session_save(serialize($_SESSION['HYBRIDAUTH::STORAGE']), $account->uid);
     }
@@ -779,6 +777,7 @@ function hybridauth_providers_files($reset = FALSE) {
   }
 
   // Scan Providers directory if $reset == TRUE or there was no cached value.
+  $provider_dir = '';
   if (empty($files)) {
     // Determine a directory to scan. First check if we can determine whether
     // Composer is loading things apart from the bundled version.
@@ -786,7 +785,7 @@ function hybridauth_providers_files($reset = FALSE) {
       $reflection = new ReflectionClass('Hybridauth\Hybridauth');
       $provider_dir = dirname($reflection->getFileName()) . '/Provider';
     }
-    else {
+    if (empty($provider_dir) || !is_dir($provider_dir)) {
       $provider_dir = _hybridauth_library_path() . '/Provider';
     }
     $files = file_scan_directory($provider_dir, '/\.php$/', array('key' => 'name'));
@@ -951,6 +950,9 @@ function hybridauth_get_config() {
 
     foreach (hybridauth_get_enabled_providers() as $provider_id => $provider_name) {
       if ($provider_config = hybridauth_get_provider_config($provider_id)) {
+        if ($provider_id === 'OpenID' && isset($_SESSION['hybridauth_openid_identifier'])) {
+          $provider_config['openid_identifier'] = $_SESSION['hybridauth_openid_identifier'];
+        }
         $ha_config['providers'][$provider_id] = $provider_config;
       }
     }
@@ -1018,8 +1020,7 @@ function hybridauth_get_connected_providers() {
  *   The path to the library, or FALSE if it can't be found.
  */
 function _hybridauth_library_path() {
-
-  $library_path = backdrop_get_path('module', 'hybridauth') . '/libraries/src';
+  $library_path = variable_get('hybridauth_library_path', backdrop_get_path('module', 'hybridauth') . '/libraries/src');
 
   if (!file_exists($library_path . '/autoload.php')) {
     watchdog('hybridauth', 'HybridAuth library is missing.', array(), WATCHDOG_ERROR);
@@ -1225,7 +1226,12 @@ function _hybridauth_user_login_access_by_uid($uid) {
  *
  */
 function _hybridauth_provider_identifier($identifier) {
-  $provider_identifier = (strlen($identifier) > 32) ? md5($identifier . HYBRIDAUTH_HASH_SALT) : $identifier;
+  // Some providers, such as Twitter, report the identifier as an integer.
+  $identifier = (string) $identifier;
+  // MySQL and MariaDB ignore trailing spaces when they compare the column and
+  // enforce its unique key, so an identifier ending in a space is hashed like
+  // an overlong one to keep it distinct from the identifier without them.
+  $provider_identifier = (strlen($identifier) > 32 || substr($identifier, -1) === ' ') ? md5($identifier . HYBRIDAUTH_HASH_SALT) : $identifier;
   return $provider_identifier;
 }
 
@@ -1245,12 +1251,19 @@ function _hybridauth_identity_save($data, $uid = NULL) {
  *
  */
 function _hybridauth_identity_load($data) {
+  $provider_identifier = _hybridauth_provider_identifier($data['identifier']);
   $result = db_select('hybridauth_identity', 'ha_id')
     ->fields('ha_id')
     ->condition('provider', $data['provider'], '=')
-    ->condition('provider_identifier', _hybridauth_provider_identifier($data['identifier']), '=')
+    ->condition('provider_identifier', $provider_identifier, '=')
     ->execute()
     ->fetchAssoc();
+  // The column is binary, but the collations MySQL and MariaDB use for it pad
+  // the shorter operand with spaces. Confirm the match in PHP as well, so a
+  // stored identifier never matches one that only differs by trailing spaces.
+  if ($result && $result['provider_identifier'] !== $provider_identifier) {
+    return FALSE;
+  }
   return $result;
 }
 
