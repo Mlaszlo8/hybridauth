@@ -903,6 +903,10 @@ function hybridauth_additional_info_form($form, &$form_state, $data) {
     '#type' => 'value',
     '#value' => $data,
   );
+  // The form is first shown on the endpoint callback URL, which only accepts
+  // provider responses. Submit it to the provider window path instead, where
+  // the already connected provider continues the registration.
+  $form['#action'] = url('hybridauth/window/' . $data['provider']);
   $form['fset'] = array(
     '#type' => 'fieldset',
     '#title' => t('Required information'),
