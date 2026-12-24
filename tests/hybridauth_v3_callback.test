@@ -56,6 +56,27 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $this->assertResponse(403, 'A callback cannot be replayed.');
   }
 
+  public function testAdditionalInfoForm() {
+    config_set('hybridauth.settings', 'hybridauth_registration_username_change', 1);
+    $state = $this->startProvider();
+    $this->callback($state);
+    $this->assertResponse(200, 'A valid plain callback is processed.');
+    $this->assertFieldByName('username', NULL, 'The additional information form is shown.');
+    $count = db_select('hybridauth_identity', 'identity')->countQuery()->execute()->fetchField();
+    $this->assertEqual($count, 0, 'No identity is registered before the form is submitted.');
+    $this->backdropPost(NULL, array('username' => 'chosen-name'), t('Submit'));
+    $this->assertResponse(200, 'The submitted form is not refused as a provider response.');
+    $uid = db_select('hybridauth_identity', 'identity')
+      ->fields('identity', array('uid'))
+      ->condition('provider', 'Google')
+      ->condition('provider_identifier', 'test-google-id')
+      ->execute()->fetchField();
+    $this->assertTrue((bool) $uid, 'A new user and identity were registered after the form was submitted.');
+    $name = db_select('users', 'u')->fields('u', array('name'))->condition('uid', $uid)->execute()->fetchField();
+    $this->assertEqual($name, 'chosen-name', 'The account uses the submitted username.');
+    $this->assertEqual(state_get('hybridauth_v3_test_exchanges', 0), 1, 'Submitting the form does not exchange another token.');
+  }
+
   public function testExistingIdentityAndConcurrentProviders() {
     $account = $this->backdropCreateUser();
     _hybridauth_identity_save(array('provider' => 'Google', 'identifier' => 'test-google-id'), $account->uid);
