@@ -1,0 +1,9 @@
+type = module
+name = HybridAuth v3 test
+description = Provides a controlled HybridAuth v3 provider for tests.
+package = Testing
+backdrop = 1.x
+
+dependencies[] = hybridauth
+
+hidden = TRUE

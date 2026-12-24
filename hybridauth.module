@@ -962,7 +962,7 @@ function hybridauth_get_config() {
 }
 
 /**
- * Returns provider config.
+ * Returns provider config for the given provider ID.
  */
 function hybridauth_get_provider_config($provider_id) {
   $lowercase_provider_id = strtolower($provider_id);
@@ -1020,7 +1020,7 @@ function hybridauth_get_connected_providers() {
  *   The path to the library, or FALSE if it can't be found.
  */
 function _hybridauth_library_path() {
-  $library_path = variable_get('hybridauth_library_path', backdrop_get_path('module', 'hybridauth') . '/libraries/src');
+  $library_path = config_get('hybridauth.settings', 'library_path') ?? backdrop_get_path('module', 'hybridauth') . '/libraries/src';
 
   if (!file_exists($library_path . '/autoload.php')) {
     watchdog('hybridauth', 'HybridAuth library is missing.', array(), WATCHDOG_ERROR);

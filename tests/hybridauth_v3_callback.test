@@ -1,0 +1,363 @@
+<?php
+/**
+ * @file
+ * Tests v3 OAuth and OpenID redirects and endpoint callbacks.
+ */
+
+class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
+
+  public function setUp() {
+    parent::setUp(array('hybridauth', 'hybridauth_v3_test'));
+    user_role_grant_permissions(BACKDROP_ANONYMOUS_ROLE, array('use hybridauth'));
+    config_set('hybridauth.settings', 'hybridauth_providers', array('Google' => 'Google', 'GitHub' => 'GitHub', 'Twitter' => 'Twitter'));
+    foreach (array('google', 'github', 'twitter') as $provider) {
+      config_set('hybridauth.settings', 'hybridauth_provider_' . $provider . '_keys_id', 'test-client');
+      config_set('hybridauth.settings', 'hybridauth_provider_' . $provider . '_keys_secret', 'test-secret');
+    }
+    config_set('hybridauth.settings', 'hybridauth_register', USER_REGISTER_VISITORS);
+  }
+
+  protected function startProvider($provider = 'Google') {
+    $this->maximumRedirects = 0;
+    $this->backdropGet('hybridauth/window/' . $provider);
+    $this->maximumRedirects = 5;
+    $this->assertResponse(302, 'The provider login starts with a redirect.');
+    $query = array();
+    parse_str((string) parse_url($this->backdropGetHeader('location'), PHP_URL_QUERY), $query);
+    $this->assertTrue(!empty($query['state']), 'The v3 adapter sends a state.');
+    $this->assertEqual($query['redirect_uri'], url('hybridauth/endpoint', array('absolute' => TRUE)), 'The registered callback URL remains unchanged.');
+    return $query['state'];
+  }
+
+  protected function callback($state) {
+    $this->backdropGet('hybridauth/endpoint', array('query' => array(
+      'state' => $state,
+      'code' => 'test-code',
+      'scope' => 'email profile',
+    )));
+  }
+
+  public function testRegistrationAndReplay() {
+    $state = $this->startProvider();
+    $this->callback('wrong-state');
+    $count = db_select('hybridauth_identity', 'identity')->countQuery()->execute()->fetchField();
+    $this->assertEqual($count, 0, 'A wrong state cannot create an identity.');
+    $this->assertEqual(state_get('hybridauth_v3_test_exchanges', 0), 0, 'A wrong state does not reach the token endpoint.');
+    $this->callback($state);
+    $this->assertResponse(200, 'A valid plain callback is processed.');
+    $identity = db_select('hybridauth_identity', 'identity')
+      ->fields('identity', array('uid'))
+      ->condition('provider', 'Google')
+      ->condition('provider_identifier', 'test-google-id')
+      ->execute()->fetchField();
+    $this->assertTrue((bool) $identity, 'A new user and identity were registered.');
+    $this->assertEqual(state_get('hybridauth_v3_test_exchanges', 0), 1, 'The valid callback exchanges one token.');
+    $this->callback($state);
+    $this->assertResponse(403, 'A callback cannot be replayed.');
+  }
+
+  public function testExistingIdentityAndConcurrentProviders() {
+    $account = $this->backdropCreateUser();
+    _hybridauth_identity_save(array('provider' => 'Google', 'identifier' => 'test-google-id'), $account->uid);
+    $google_state = $this->startProvider('Google');
+    $github_state = $this->startProvider('GitHub');
+    $this->assertNotEqual($google_state, $github_state, 'Concurrent providers have different states.');
+    $this->callback($google_state);
+    $this->assertResponse(200, 'The matching provider completes the login.');
+    $this->backdropGet('user');
+    $this->assertText($account->name, 'The existing account is logged in.');
+    $this->callback($github_state);
+    $this->assertResponse(403, 'An attempt started before the user changed is refused.');
+  }
+
+  public function testForeignSessionState() {
+    $foreign_state = $this->startProvider();
+    $this->curlClose();
+    file_unmanaged_delete($this->cookieFile);
+    $this->session_id = NULL;
+    $own_state = $this->startProvider();
+
+    $this->callback($foreign_state);
+    $this->assertEqual(state_get('hybridauth_v3_test_exchanges', 0), 0, 'Another browser session cannot complete this login.');
+    $this->callback($own_state);
+    $this->assertEqual(state_get('hybridauth_v3_test_exchanges', 0), 1, 'The matching browser session can complete its login.');
+  }
+
+  public function testProviderMarkerCallback() {
+    $account = $this->backdropCreateUser(array('use hybridauth'));
+    $this->backdropLogin($account);
+    $state = $this->startProvider();
+    $this->backdropGet('hybridauth/endpoint', array('query' => array(
+      'hauth_done' => 'GitHub',
+      'state' => $state,
+      'code' => 'test-code',
+    )));
+    $this->assertEqual(state_get('hybridauth_v3_test_exchanges', 0), 0, 'A provider marker cannot select another pending provider.');
+    $this->backdropGet('hybridauth/endpoint', array('query' => array(
+      'hauth_done' => 'Google',
+      'state' => $state,
+      'code' => 'test-code',
+    )));
+    $this->assertEqual(state_get('hybridauth_v3_test_exchanges', 0), 1, 'A matching provider marker accepts the v3 state.');
+    $identity = db_select('hybridauth_identity', 'identity')
+      ->fields('identity', array('uid'))
+      ->condition('provider', 'Google')
+      ->condition('provider_identifier', 'test-google-id')
+      ->execute()->fetchField();
+    $this->assertEqual($identity, $account->uid, 'The marked callback links the expected provider identity.');
+  }
+
+  public function testConcurrentIdentityConnections() {
+    $account = $this->backdropCreateUser(array('use hybridauth'));
+    $this->backdropLogin($account);
+    $google_state = $this->startProvider('Google');
+    $github_state = $this->startProvider('GitHub');
+    $this->callback($github_state);
+    $this->assertResponse(200, 'The second provider can complete first.');
+    $this->callback($google_state);
+    $this->assertResponse(200, 'The first provider can still complete.');
+    $count = db_select('hybridauth_identity', 'identity')
+      ->condition('uid', $account->uid)
+      ->condition('provider', array('Google', 'GitHub'), 'IN')
+      ->countQuery()->execute()->fetchField();
+    $this->assertEqual($count, 2, 'Both provider identities were attached to the user.');
+  }
+
+  public function testProviderDenial() {
+    $account = $this->backdropCreateUser(array('use hybridauth'));
+    $this->backdropLogin($account);
+    $state = $this->startProvider();
+    $this->backdropGet('hybridauth/endpoint', array('query' => array(
+      'state' => $state,
+      'error' => 'access_denied',
+    )));
+    $this->assertResponse(200, 'A provider denial closes the login window.');
+    $this->backdropGet('user');
+    $this->assertNoText('There was an error processing your request.', 'Cancellation does not show a generic error.');
+    $this->callback($state);
+    $count = db_select('hybridauth_identity', 'identity')->countQuery()->execute()->fetchField();
+    $this->assertEqual($count, 0, 'A denied attempt cannot be reused to create an identity.');
+  }
+
+  public function testOAuth1Callback() {
+    $account = $this->backdropCreateUser(array('use hybridauth'));
+    $this->backdropLogin($account);
+    $this->maximumRedirects = 0;
+    $this->backdropGet('hybridauth/window/Twitter');
+    $this->maximumRedirects = 5;
+    $this->assertResponse(302, 'The OAuth 1 provider login starts with a redirect.');
+    $query = array();
+    parse_str((string) parse_url($this->backdropGetHeader('location'), PHP_URL_QUERY), $query);
+    $this->assertEqual($query['oauth_token'], 'test-request-token', 'The authorization request uses the session-bound token.');
+    $this->backdropGet('hybridauth/endpoint', array('query' => array(
+      'oauth_token' => 'foreign-token',
+      'oauth_verifier' => 'test-verifier',
+    )));
+    $count = db_select('hybridauth_identity', 'identity')->countQuery()->execute()->fetchField();
+    $this->assertEqual($count, 0, 'A foreign OAuth 1 request token cannot create an identity.');
+    $this->assertEqual(state_get('hybridauth_v3_test_exchanges', 0), 0, 'A foreign OAuth 1 request token is not exchanged.');
+    $this->backdropGet('hybridauth/endpoint', array('query' => array(
+      'hauth_done' => 'Twitter',
+      'oauth_token' => 'foreign-token',
+      'oauth_verifier' => 'test-verifier',
+    )));
+    $this->assertEqual(state_get('hybridauth_v3_test_exchanges', 0), 0, 'A provider marker does not bypass OAuth 1 token matching.');
+    $this->backdropGet('hybridauth/endpoint', array('query' => array(
+      'oauth_token' => $query['oauth_token'],
+      'oauth_verifier' => 'test-verifier',
+    )));
+    $this->assertResponse(200, 'The matching OAuth 1 callback is processed.');
+    $identity = db_select('hybridauth_identity', 'identity')
+      ->fields('identity', array('uid'))
+      ->condition('provider', 'Twitter')
+      ->condition('provider_identifier', 'test-twitter-id')
+      ->execute()->fetchField();
+    $this->assertEqual($identity, $account->uid, 'The OAuth 1 identity was attached to the user.');
+  }
+
+  public function testOpenIdCallback() {
+    config_set('hybridauth.settings', 'hybridauth_providers', array('Steam' => 'Steam'));
+    $account = $this->backdropCreateUser(array('use hybridauth'));
+    $this->backdropLogin($account);
+    $this->maximumRedirects = 0;
+    $this->backdropGet('hybridauth/window/Steam');
+    $this->maximumRedirects = 5;
+    $this->assertResponse(302, 'The OpenID provider login starts.');
+    parse_str((string) parse_url($this->backdropGetHeader('location'), PHP_URL_QUERY), $authorization);
+    $return_url = $authorization['openid_return_to'];
+    parse_str((string) parse_url($return_url, PHP_URL_QUERY), $return_query);
+    $this->assertTrue(!empty($return_query['ha_openid']), 'The OpenID return URL carries a session-bound token.');
+    $this->backdropGet('hybridauth/endpoint', array('query' => array(
+      'openid.mode' => 'id_res',
+      'openid.claimed_id' => 'https://openid.example/id',
+    )));
+    $this->assertEqual(state_get('hybridauth_v3_test_openid_verifications', 0), 0, 'An unbound OpenID callback is refused.');
+    $response = array(
+      'ha_openid' => $return_query['ha_openid'],
+      'openid.ns' => 'http://specs.openid.net/auth/2.0',
+      'openid.mode' => 'id_res',
+      'openid.claimed_id' => 'https://openid.example/id',
+      'openid.identity' => 'https://openid.example/id',
+      'openid.return_to' => $return_url,
+      'openid.assoc_handle' => 'test-handle',
+      'openid.signed' => 'return_to,identity,claimed_id',
+      'openid.sig' => 'test-signature',
+    );
+    $unsigned = $response;
+    $unsigned['openid.signed'] = 'identity,claimed_id';
+    $this->backdropGet('hybridauth/endpoint', array('query' => $unsigned));
+    $this->assertEqual(state_get('hybridauth_v3_test_openid_verifications', 0), 0, 'An unsigned return URL is refused.');
+    $foreign = $response;
+    $foreign['ha_openid'] = 'foreign-token';
+    $this->backdropGet('hybridauth/endpoint', array('query' => $foreign));
+    $this->assertEqual(state_get('hybridauth_v3_test_openid_verifications', 0), 0, 'A foreign OpenID token is refused.');
+    $tampered = $response;
+    $tampered['openid.return_to'] = str_replace($return_query['ha_openid'], 'foreign-token', $return_url);
+    $this->backdropGet('hybridauth/endpoint', array('query' => $tampered));
+    $this->assertEqual(state_get('hybridauth_v3_test_openid_verifications', 0), 0, 'A return URL with a different token is refused.');
+    $this->backdropGet('hybridauth/endpoint', array('query' => $response));
+    $this->assertResponse(200, 'A session-bound OpenID response is processed.');
+    $this->assertEqual(state_get('hybridauth_v3_test_openid_verifications', 0), 1, 'The OpenID adapter verifies the response with the provider.');
+    $identity = db_select('hybridauth_identity', 'identity')
+      ->fields('identity', array('uid'))
+      ->condition('provider', 'Steam')
+      ->condition('provider_identifier', 'https://openid.example/id')
+      ->execute()->fetchField();
+    $this->assertEqual($identity, $account->uid, 'The OpenID identity is attached to the user.');
+    $this->backdropGet('hybridauth/endpoint', array('query' => $response));
+    $this->assertEqual(state_get('hybridauth_v3_test_openid_verifications', 0), 1, 'An OpenID callback cannot be replayed.');
+  }
+
+  public function testOpenIdOneCallback() {
+    config_set('hybridauth.settings', 'hybridauth_providers', array('Steam' => 'Steam'));
+    state_set('hybridauth_v3_test_openid_version', 1);
+    $account = $this->backdropCreateUser(array('use hybridauth'));
+    $this->backdropLogin($account);
+    $this->maximumRedirects = 0;
+    $this->backdropGet('hybridauth/window/Steam');
+    $this->maximumRedirects = 5;
+    $this->assertResponse(302, 'The OpenID 1 provider login starts.');
+    parse_str((string) parse_url($this->backdropGetHeader('location'), PHP_URL_QUERY), $authorization);
+    $return_url = $authorization['openid_return_to'];
+    parse_str((string) parse_url($return_url, PHP_URL_QUERY), $return_query);
+    $this->backdropGet('hybridauth/endpoint', array('query' => array(
+      'ha_openid' => $return_query['ha_openid'],
+      'openid.mode' => 'id_res',
+      'openid.identity' => 'https://openid.example/id',
+      'openid.return_to' => $return_url,
+      'openid.assoc_handle' => 'test-handle',
+      'openid.signed' => 'return_to,identity',
+      'openid.sig' => 'test-signature',
+    )));
+    $this->assertEqual(state_get('hybridauth_v3_test_openid_verifications', 0), 1, 'The OpenID 1 adapter verifies the response.');
+    $identity = db_select('hybridauth_identity', 'identity')
+      ->fields('identity', array('uid'))
+      ->condition('provider', 'Steam')
+      ->condition('provider_identifier', 'https://openid.example/id')
+      ->execute()->fetchField();
+    $this->assertEqual($identity, $account->uid, 'The OpenID 1 identity is attached to the user.');
+  }
+
+  public function testOpenIdSubmittedIdentifier() {
+    config_set('hybridauth.settings', 'hybridauth_providers', array('OpenID' => 'OpenID'));
+    state_set('hybridauth_v3_test_openid_version', 1);
+    $account = $this->backdropCreateUser(array('use hybridauth'));
+    $this->backdropLogin($account);
+    $this->maximumRedirects = 0;
+    $this->backdropPost('hybridauth/window/OpenID', array('openid_identifier' => 'https://openid.example/submitted'), t('Submit'));
+    $this->maximumRedirects = 5;
+    $this->assertResponse(302, 'The submitted OpenID identifier starts the provider login.');
+    parse_str((string) parse_url($this->backdropGetHeader('location'), PHP_URL_QUERY), $authorization);
+    $this->assertEqual($authorization['openid_identity'], 'https://openid.example/submitted', 'The v3 adapter receives the submitted identifier.');
+    parse_str((string) parse_url($authorization['openid_return_to'], PHP_URL_QUERY), $return_query);
+    $this->assertTrue(!empty($return_query['ha_openid']), 'The OpenID form flow uses a session-bound return URL.');
+  }
+
+  public function testOpenIdForeignSessionAndInvalidSignature() {
+    config_set('hybridauth.settings', 'hybridauth_providers', array('Steam' => 'Steam'));
+    $account = $this->backdropCreateUser(array('use hybridauth'));
+    $this->backdropLogin($account);
+    $this->maximumRedirects = 0;
+    $this->backdropGet('hybridauth/window/Steam');
+    parse_str((string) parse_url($this->backdropGetHeader('location'), PHP_URL_QUERY), $authorization);
+    $foreign_return = $authorization['openid_return_to'];
+    parse_str((string) parse_url($foreign_return, PHP_URL_QUERY), $foreign_query);
+    $this->curlClose();
+    file_unmanaged_delete($this->cookieFile);
+    $this->session_id = NULL;
+    $this->loggedInUser = FALSE;
+    $this->maximumRedirects = 5;
+    $this->backdropLogin($account);
+    $this->maximumRedirects = 0;
+    $this->backdropGet('hybridauth/window/Steam');
+    $this->maximumRedirects = 5;
+    parse_str((string) parse_url($this->backdropGetHeader('location'), PHP_URL_QUERY), $authorization);
+    $own_return = $authorization['openid_return_to'];
+    parse_str((string) parse_url($own_return, PHP_URL_QUERY), $own_query);
+    $this->assertNotEqual($foreign_query['ha_openid'], $own_query['ha_openid'], 'Different sessions receive different OpenID tokens.');
+    $response = array(
+      'ha_openid' => $foreign_query['ha_openid'],
+      'openid.ns' => 'http://specs.openid.net/auth/2.0',
+      'openid.mode' => 'id_res',
+      'openid.claimed_id' => 'https://openid.example/id',
+      'openid.identity' => 'https://openid.example/id',
+      'openid.return_to' => $foreign_return,
+      'openid.assoc_handle' => 'test-handle',
+      'openid.signed' => 'return_to,identity,claimed_id',
+      'openid.sig' => 'test-signature',
+    );
+    $this->backdropGet('hybridauth/endpoint', array('query' => $response));
+    $this->assertEqual(state_get('hybridauth_v3_test_openid_verifications', 0), 0, 'Another browser session cannot finish the OpenID login.');
+    $response['ha_openid'] = $own_query['ha_openid'];
+    $response['openid.return_to'] = $own_return;
+    $response['openid.sig'] = 'invalid-signature';
+    $this->backdropGet('hybridauth/endpoint', array('query' => $response));
+    $this->assertEqual(state_get('hybridauth_v3_test_openid_verifications', 0), 1, 'The adapter checks the OpenID signature with the provider.');
+    $count = db_select('hybridauth_identity', 'identity')->countQuery()->execute()->fetchField();
+    $this->assertEqual($count, 0, 'A response rejected by the provider does not attach an identity.');
+  }
+
+  public function testCallbackResolution() {
+    global $user;
+    module_load_include('inc', 'hybridauth', 'hybridauth.pages');
+    $had_session = isset($_SESSION);
+    $saved_session = $had_session ? $_SESSION : array();
+    $_SESSION['hybridauth_pending'] = array(
+      'Google' => array('uid' => $user->uid, 'storage_id' => 'Google'),
+      'Twitter' => array('uid' => $user->uid, 'storage_id' => 'Twitter'),
+      'Steam' => array('uid' => $user->uid, 'storage_id' => 'Steam', 'openid_token' => 'openid-token'),
+    );
+    $_SESSION['HYBRIDAUTH::STORAGE'] = array(
+      'google.authorization_state' => 'google-state',
+      'twitter.request_token' => 'twitter-token',
+    );
+    $this->assertIdentical(_hybridauth_callback_provider(array('code' => 'code', 'state' => 'google-state')), 'Google', 'OAuth 2 state selects its pending provider.');
+    $this->assertIdentical(_hybridauth_callback_provider(array('oauth_token' => 'twitter-token', 'oauth_verifier' => 'verifier')), 'Twitter', 'An OAuth 1 token selects its pending provider.');
+    $this->assertIdentical(_hybridauth_callback_provider(array('denied' => 'twitter-token')), 'Twitter', 'An OAuth 1 denial selects its pending provider.');
+    $this->assertFalse(_hybridauth_callback_provider(array('code' => 'code')), 'Missing state is refused.');
+    $this->assertFalse(_hybridauth_callback_provider(array('code' => 'code', 'state' => array('google-state'))), 'A non-string state is refused.');
+    $this->assertFalse(_hybridauth_callback_provider(array('state' => 'google-state')), 'State alone is not a callback.');
+    $this->assertFalse(_hybridauth_callback_provider(array('oauth_token' => 'other-token')), 'A foreign OAuth 1 token is refused.');
+    $openid = array(
+      'openid_mode' => 'id_res',
+      'openid_return_to' => 'https://example.com/hybridauth/endpoint?ha_openid=openid-token',
+      'openid_signed' => 'return_to,identity',
+    );
+    $this->assertIdentical(_hybridauth_callback_provider($openid, array('ha_openid' => 'openid-token')), 'Steam', 'A signed OpenID return URL selects its pending provider.');
+    $this->assertFalse(_hybridauth_callback_provider($openid, array('ha_openid' => 'foreign-token')), 'An OpenID token from another session is refused.');
+    $this->assertIdentical(_hybridauth_callback_provider(array('openid_mode' => 'cancel'), array('ha_openid' => 'openid-token')), 'Steam', 'An OpenID cancellation selects its pending provider.');
+    $_SESSION['hybridauth_pending']['Steam']['uid'] = $user->uid + 1;
+    $this->assertFalse(_hybridauth_callback_provider($openid, array('ha_openid' => 'openid-token')), 'An OpenID attempt belonging to a different user is refused.');
+    $_SESSION['HYBRIDAUTH::STORAGE']['twitter.authorization_state'] = 'google-state';
+    $this->assertFalse(_hybridauth_callback_provider(array('code' => 'code', 'state' => 'google-state')), 'An ambiguous state is refused.');
+    unset($_SESSION['HYBRIDAUTH::STORAGE']['twitter.authorization_state']);
+    $_SESSION['hybridauth_pending']['Google']['uid'] = $user->uid + 1;
+    $this->assertFalse(_hybridauth_callback_provider(array('code' => 'code', 'state' => 'google-state')), 'An attempt belonging to a different user is refused.');
+    if ($had_session) {
+      $_SESSION = $saved_session;
+    }
+    else {
+      unset($_SESSION);
+    }
+  }
+}

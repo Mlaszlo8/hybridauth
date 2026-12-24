@@ -10,37 +10,63 @@
  * @see hybridauth_menu()
  */
 function hybridauth_endpoint() {
+  global $user;
+
   // Make sure the session is started, HybridAuth library needs it.
   hybridauth_session_start();
   $request = _hybridauth_endpoint_request();
-  if ($lib_path = _hybridauth_library_path()) {
-    if (!empty($request['hauth_start']) && is_string($request['hauth_start'])) {
-      // The library redirects to the provider and exits, so the state is added
-      // to its redirect on shutdown.
-      backdrop_register_shutdown_function('_hybridauth_endpoint_add_state', trim(strip_tags($request['hauth_start'])));
+  // The v3 OAuth 2 adapter reads the body for POST and the query for GET.
+  $query = backdrop_get_query_parameters();
+  $callback_request = $_SERVER['REQUEST_METHOD'] === 'POST' ? $_POST : $query;
+  $v3_provider = _hybridauth_callback_provider($callback_request, $query);
+  if (!empty($request['hauth_start']) && is_string($request['hauth_start'])) {
+    foreach (array_keys($request) as $key) {
+      if ($key === 'code' || $key === 'state' || strpos($key, 'openid_') === 0 || strpos($key, 'oauth_') === 0) {
+        watchdog('hybridauth', 'Refused a provider start request containing callback parameters.', array(), WATCHDOG_WARNING);
+        return MENU_ACCESS_DENIED;
+      }
     }
-    elseif (!empty($request['hauth_done']) && !_hybridauth_endpoint_state_is_valid($request)) {
+    // The library redirects to the provider and exits, so the state is added
+    // to its redirect on shutdown.
+    backdrop_register_shutdown_function('_hybridauth_endpoint_add_state', trim(strip_tags($request['hauth_start'])));
+  }
+  elseif (!empty($request['hauth_done'])) {
+    if (!is_string($request['hauth_done']) ||
+        ($v3_provider && strcasecmp(trim(strip_tags($request['hauth_done'])), $v3_provider) !== 0)) {
+      watchdog('hybridauth', 'Refused a provider response with an invalid provider.', array(), WATCHDOG_WARNING);
+      return MENU_ACCESS_DENIED;
+    }
+    $provider_id = trim(strip_tags($request['hauth_done']));
+    $legacy_openid = !empty($request['openid_mode']) && empty($request['code']) &&
+      empty($request['oauth_token']) && empty($request['denied']) && empty($request['error']) &&
+      isset($_SESSION['hybridauth_pending'][$provider_id]['uid']) &&
+      !isset($_SESSION['hybridauth_pending'][$provider_id]['openid_token']) &&
+      (int) $_SESSION['hybridauth_pending'][$provider_id]['uid'] === (int) $user->uid;
+    if (!$v3_provider && ((!empty($_SESSION['hybridauth_pending']) && !$legacy_openid) || !_hybridauth_endpoint_state_is_valid($request))) {
       watchdog('hybridauth', 'Refused a @provider response without a valid state.', array('@provider' => $request['hauth_done']), WATCHDOG_WARNING);
       backdrop_set_message(t('There was an error processing your request.'), 'error');
       _hybridauth_window_close(FALSE);
-    }
-    try {
-      if (!class_exists('Hybridauth\Hybridauth') && file_exists($lib_path . '/autoload.php')) {
-        require_once $lib_path . '/autoload.php';
-      }
-    }
-    catch (Exception $e) {
-      watchdog_exception('hybridauth', $e);
     }
   }
 
   if (!empty($request['hauth_start']) && is_string($request['hauth_start'])) {
     $provider_id = trim(strip_tags($request['hauth_start']));
   }
+  elseif ($v3_provider) {
+    $provider_id = $v3_provider;
+    _hybridauth_pending_clear($provider_id);
+  }
   elseif (!empty($request['hauth_done']) && is_string($request['hauth_done'])) {
     $provider_id = trim(strip_tags($request['hauth_done']));
   }
   else {
+    if (!empty($request['error']) && is_string($request['error']) &&
+        empty($request['code']) && empty($request['oauth_token']) &&
+        empty($request['openid_mode']) && !empty($_SESSION['hybridauth_pending'])) {
+      backdrop_set_message(t('There was an error processing your request.'), 'error');
+      _hybridauth_window_close(FALSE);
+    }
+    watchdog('hybridauth', 'Refused a provider response without a matching pending login.', array(), WATCHDOG_WARNING);
     return MENU_ACCESS_DENIED;
   }
 
@@ -60,6 +86,76 @@ function _hybridauth_endpoint_request() {
     parse_str(str_replace('?', '&', $_SERVER['QUERY_STRING']), $request);
   }
   return $request;
+}
+
+/**
+ * Resolves a v3 callback to the matching pending provider in this session.
+ */
+function _hybridauth_callback_provider(array $request, array $query = array()) {
+  global $user;
+
+  $pending = isset($_SESSION['hybridauth_pending']) ? $_SESSION['hybridauth_pending'] : array();
+  $storage = isset($_SESSION['HYBRIDAUTH::STORAGE']) ? $_SESSION['HYBRIDAUTH::STORAGE'] : array();
+  $matches = array();
+  foreach ($pending as $provider_id => $attempt) {
+    if (!isset($attempt['uid'], $attempt['storage_id']) || (int) $attempt['uid'] !== (int) $user->uid) {
+      continue;
+    }
+    $prefix = strtolower($attempt['storage_id']) . '.';
+    if (isset($attempt['openid_token'], $query['ha_openid'], $request['openid_mode']) &&
+        is_string($attempt['openid_token']) && is_string($query['ha_openid']) &&
+        is_string($request['openid_mode']) &&
+        hash_equals($attempt['openid_token'], $query['ha_openid']) &&
+        empty($request['code']) && empty($request['oauth_token']) && empty($request['denied']) &&
+        ($request['openid_mode'] === 'cancel' ||
+         ($request['openid_mode'] === 'id_res' && _hybridauth_openid_return_is_bound($request, $query['ha_openid'])))) {
+      $matches[] = $provider_id;
+    }
+    elseif ((!empty($request['code']) && is_string($request['code']) ||
+         !empty($request['error']) && is_string($request['error'])) &&
+        isset($request['state'], $storage[$prefix . 'authorization_state']) &&
+        is_string($request['state']) && $request['state'] !== '' &&
+        is_string($storage[$prefix . 'authorization_state']) &&
+        hash_equals($storage[$prefix . 'authorization_state'], $request['state'])) {
+      $matches[] = $provider_id;
+    }
+    elseif (isset($storage[$prefix . 'request_token']) && is_string($storage[$prefix . 'request_token'])) {
+      $token = isset($request['oauth_token']) ? $request['oauth_token'] : (isset($request['denied']) ? $request['denied'] : NULL);
+      if (is_string($token) && $token !== '' && hash_equals($storage[$prefix . 'request_token'], $token)) {
+        $matches[] = $provider_id;
+      }
+    }
+  }
+
+  return count($matches) === 1 ? reset($matches) : FALSE;
+}
+
+/**
+ * Checks that an OpenID assertion signs the session-bound return URL.
+ */
+function _hybridauth_openid_return_is_bound(array $request, $token) {
+  if (empty($request['openid_return_to']) || !is_string($request['openid_return_to']) ||
+      empty($request['openid_signed']) || !is_string($request['openid_signed']) ||
+      !in_array('return_to', explode(',', $request['openid_signed']), TRUE)) {
+    return FALSE;
+  }
+  $query = parse_url($request['openid_return_to'], PHP_URL_QUERY);
+  if (!is_string($query)) {
+    return FALSE;
+  }
+  parse_str($query, $parameters);
+  return isset($parameters['ha_openid']) && is_string($parameters['ha_openid']) &&
+    hash_equals($token, $parameters['ha_openid']);
+}
+
+/**
+ * Removes a pending provider without leaving an empty session entry.
+ */
+function _hybridauth_pending_clear($provider_id) {
+  unset($_SESSION['hybridauth_pending'][$provider_id]);
+  if (empty($_SESSION['hybridauth_pending'])) {
+    unset($_SESSION['hybridauth_pending']);
+  }
 }
 
 /**
@@ -293,7 +389,7 @@ function hybridauth_window_start($provider_id) {
 
   // Try to get HybridAuth instance.
   if ($hybridauth = hybridauth_get_instance()) {
-    return _hybridauth_window_auth($hybridauth, $provider_id, $openid_identifier);
+    return _hybridauth_window_auth($hybridauth, $provider_id, TRUE);
   }
   else {
     backdrop_set_message(t('There was an error processing your request.'), 'error');
@@ -318,8 +414,10 @@ function _hybridauth_window_openid_connected() {
     return FALSE;
   }
   hybridauth_session_start();
+  if (empty($_SESSION['hybridauth_openid_identifier'])) {
+    return FALSE;
+  }
   $hybridauth = hybridauth_get_instance();
-  $connected_providers = $hybridauth->getConnectedProviders();
   if (!is_object($hybridauth) || !$hybridauth->isConnectedWith('OpenID')) {
     return FALSE;
   }
@@ -327,7 +425,7 @@ function _hybridauth_window_openid_connected() {
     return TRUE;
   }
   unset($_SESSION['hybridauth_openid_uid']);
-  $hybridauth->getAdapter('OpenID')->logout();
+  $hybridauth->getAdapter('OpenID')->disconnect();
   return FALSE;
 }
 
@@ -378,27 +476,46 @@ function _hybridauth_window_close($redirect = TRUE) {
  *   The HybridAuth instance.
  * @param string $provider_id
  *   The provider ID to authenticate with.
- * @param string|null $openid_identifier
- *   The OpenID identifier, if applicable.
+ * @param bool $start
+ *   Whether this is the start of a login rather than a callback.
  *
  * @return void
  */
-function _hybridauth_window_auth($hybridauth, $provider_id, $openid_identifier = NULL) {
+function _hybridauth_window_auth($hybridauth, $provider_id, $start = FALSE) {
+  global $user;
   $error_code = NULL;
   if (is_object($hybridauth)) {
-    $params = array(
-      'hauth_return_to' => url('hybridauth/window/' . $provider_id, array('absolute' => TRUE, 'query' => backdrop_get_query_parameters())),
-    );
-    if (isset($openid_identifier)) {
-      $params['openid_identifier'] = $openid_identifier;
-    }
     try {
+      if ($start) {
+        $adapter = $hybridauth->getAdapter($provider_id);
+        $_SESSION['hybridauth_pending'][$provider_id] = array(
+          'uid' => $user->uid,
+          'storage_id' => (new ReflectionClass($adapter))->getShortName(),
+        );
+        if ($adapter instanceof Hybridauth\Adapter\OpenID) {
+          $token = backdrop_random_key();
+          $_SESSION['hybridauth_pending'][$provider_id]['openid_token'] = $token;
+          $config = hybridauth_get_config();
+          $config['providers'][$provider_id]['callback'] = url('hybridauth/endpoint', array(
+            'absolute' => TRUE,
+            'language' => _hybridauth_language_default(),
+            'query' => array('ha_openid' => $token),
+          ));
+          $hybridauth = new Hybridauth\Hybridauth($config);
+        }
+      }
       $adapter = $hybridauth->authenticate($provider_id);
+      if ($start) {
+        _hybridauth_pending_clear($provider_id);
+      }
       $profile = (array) ($adapter->getUserProfile());
     }
     catch (Exception $e) {
+      if ($start) {
+        _hybridauth_pending_clear($provider_id);
+      }
       watchdog_exception('hybridauth', $e);
-      $error_code = $e->getCode();
+      $error_code = $e instanceof Hybridauth\Exception\AuthorizationDeniedException ? 5 : $e->getCode();
     }
   }
   else {
@@ -769,7 +886,7 @@ function _hybridauth_window_render_form($form, $provider_id) {
   }
   else { // 'popup' or modal ('colorbox', 'shadowbox', 'fancybox', 'lightbox2')
     $page = element_info('page');
-    $page['#children'] = theme('status_messages') . backdrop_render($form);
+    $page['page'] = theme('status_messages') . backdrop_render($form);
     print theme('page', $page);
   }
 

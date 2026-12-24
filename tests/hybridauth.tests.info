@@ -10,6 +10,12 @@ description = Tests that a provider response is only accepted with a state issue
 group = HybridAuth
 file = hybridauth_endpoint_state.test
 
+[HybridAuthV3CallbackTestCase]
+name = HybridAuth v3 callback test
+description = Exercises bundled OAuth and OpenID adapters with controlled providers.
+group = HybridAuth
+file = hybridauth_v3_callback.test
+
 [HybridAuthIdentityMatchingTestCase]
 name = HybridAuth identity matching test
 description = Tests that a provider identifier is matched case sensitively and without padding, so that a distinct external identity cannot load the identity of another user.

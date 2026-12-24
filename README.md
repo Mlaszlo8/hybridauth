@@ -41,6 +41,10 @@ users permission to use HybridAuth:
 After that you just need to configure your application ID, private and secret
 keys at module configuration pages.
 
+Callbacks must return to the same browser session that started the login.
+The standard OAuth endpoint URL remains unchanged. OpenID 1/2 adds a
+session-bound parameter to its return URL.
+
 ## Recommended additions:
 
 Other potential modules:

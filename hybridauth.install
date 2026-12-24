@@ -223,7 +223,6 @@ function hybridauth_update_1000() {
   update_variable_del('hybridauth_provider_provider_id_weight');
   update_variable_del('hybridauth_provider_provider_id_scope');
   update_variable_del('hybridauth_provider_provider_id_display');
-  update_variable_del('hybridauth_library_path');
   update_variable_del('hybridauth_provider_provider_id_oauth_server');
   update_variable_del('hybridauth_provider_provider_id_skipssl');
   update_variable_del('hybridauth_provider_provider_id_proxy');
@@ -232,6 +231,11 @@ function hybridauth_update_1000() {
   update_variable_del('hybridauth_provider_provider_id_private_key_pass');
   update_variable_del('hybridauth_provider_provider_id_trustForwarded');
   update_variable_del('hybridauth_provider_provider_id_includeEmail');
+  // Library path is removed since the library is bundled. If the library is
+  // loaded separately with Composer that version will be used. Manually
+  // overriding the library path in local settings is still possible with
+  // $config['hybridauth.settings']['library_path'].
+  update_variable_del('hybridauth_library_path');
 }
 
 /**
@@ -253,11 +257,8 @@ function hybridauth_update_1001() {
 
 /**
  * Make hybridauth_identity.provider_identifier case sensitive on MySQL/MariaDB.
- *
- * PostgreSQL and SQLite already compare the column case sensitively, so the
- * binary flag changes nothing there.
  */
-function hybridauth_update_7007(&$sandbox) {
+function hybridauth_update_1002(&$sandbox) {
   $schema = hybridauth_schema();
   db_change_field('hybridauth_identity', 'provider_identifier', 'provider_identifier', $schema['hybridauth_identity']['fields']['provider_identifier']);
 

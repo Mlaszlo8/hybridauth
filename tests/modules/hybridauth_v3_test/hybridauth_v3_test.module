@@ -1,0 +1,27 @@
+<?php
+/**
+ * @file
+ * Supplies controlled providers for the bundled adapters.
+ */
+
+/**
+ * Implements hook_autoload_info().
+ */
+function hybridauth_v3_test_autoload_info() {
+  return array(
+    'HybridAuthV3TestGoogle' => 'hybridauth_v3_test.provider.inc',
+    'HybridAuthV3TestGitHub' => 'hybridauth_v3_test.provider.inc',
+    'HybridAuthV3TestTwitter' => 'hybridauth_v3_test.provider.inc',
+    'HybridAuthV3TestSteam' => 'hybridauth_v3_test.provider.inc',
+    'HybridAuthV3TestOpenID' => 'hybridauth_v3_test.provider.inc',
+  );
+}
+
+/**
+ * Implements hook_hybridauth_provider_config_alter().
+ */
+function hybridauth_v3_test_hybridauth_provider_config_alter(&$config, $provider_id) {
+  if (in_array($provider_id, array('Google', 'GitHub', 'Twitter', 'Steam', 'OpenID'), TRUE)) {
+    $config['adapter'] = 'HybridAuthV3Test' . $provider_id;
+  }
+}

@@ -102,7 +102,7 @@ class Adapter {
   /**
    *
    */
-  public function logout() {
+  public function disconnect() {
     $provider_id = strtolower($this->id);
     unset($_SESSION["HYBRIDAUTH::STORAGE"][$provider_id . ".access_token"]);
     unset($_SESSION["HYBRIDAUTH::STORAGE"][$provider_id . ".user"]);
