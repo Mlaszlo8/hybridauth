@@ -849,8 +849,7 @@ function hybridauth_get_provider_name($provider_id) {
 }
 
 /**
- * @todo Please document this function.
- * @see http://drupal.org/node/1354
+ * Returns an array of enabled HybridAuth providers.
  */
 function hybridauth_get_enabled_providers() {
   $providers = &backdrop_static(__FUNCTION__, NULL);
@@ -1190,7 +1189,7 @@ After that, you will be able to log in at [site:login-url] using your [user:hybr
 }
 
 /**
- *
+ * Sends a notification e-mail to the user based on the operation.
  */
 function _hybridauth_mail_notify($op, $account, $language = NULL) {
   $params['account'] = $account;
@@ -1200,7 +1199,7 @@ function _hybridauth_mail_notify($op, $account, $language = NULL) {
 }
 
 /**
- *
+ * Checks if a user is blocked based on their UID.
  */
 function _hybridauth_user_is_blocked_by_uid($uid) {
   return db_select('users')
@@ -1223,7 +1222,7 @@ function _hybridauth_user_login_access_by_uid($uid) {
 }
 
 /**
- *
+ * Returns the login access status for a user based on their UID.
  */
 function _hybridauth_provider_identifier($identifier) {
   // Some providers, such as Twitter, report the identifier as an integer.
@@ -1236,7 +1235,7 @@ function _hybridauth_provider_identifier($identifier) {
 }
 
 /**
- *
+ * Generates a provider identifier suitable for storage in the database.
  */
 function _hybridauth_identity_save($data, $uid = NULL) {
   global $user;
@@ -1248,7 +1247,7 @@ function _hybridauth_identity_save($data, $uid = NULL) {
 }
 
 /**
- *
+ * Loads the HybridAuth identity data for a user.
  */
 function _hybridauth_identity_load($data) {
   $provider_identifier = _hybridauth_provider_identifier($data['identifier']);
@@ -1268,7 +1267,7 @@ function _hybridauth_identity_load($data) {
 }
 
 /**
- *
+ * Loads all HybridAuth identity data for a user based on their UID.
  */
 function _hybridauth_identity_load_by_uid($uid) {
   $result = db_select('hybridauth_identity', 'ha_id')
@@ -1280,7 +1279,7 @@ function _hybridauth_identity_load_by_uid($uid) {
 }
 
 /**
- *
+ * Loads a specific HybridAuth identity record based on its ID.
  */
 function _hybridauth_identity_load_by_id($id) {
   $result = db_select('hybridauth_identity', 'ha_id')
@@ -1292,7 +1291,7 @@ function _hybridauth_identity_load_by_id($id) {
 }
 
 /**
- *
+ * Deletes all HybridAuth identity records for a user based on their UID.
  */
 function _hybridauth_identity_delete_by_uid($uid) {
   $result = db_delete('hybridauth_identity')
@@ -1302,7 +1301,7 @@ function _hybridauth_identity_delete_by_uid($uid) {
 }
 
 /**
- *
+ * Deletes a specific HybridAuth identity record based on its ID.
  */
 function _hybridauth_identity_delete_by_id($id) {
   $result = db_delete('hybridauth_identity')
@@ -1312,7 +1311,7 @@ function _hybridauth_identity_delete_by_id($id) {
 }
 
 /**
- *
+ * Saves the HybridAuth session data for a user.
  */
 function _hybridauth_session_save($data, $uid = NULL) {
   global $user;
@@ -1324,7 +1323,7 @@ function _hybridauth_session_save($data, $uid = NULL) {
 }
 
 /**
- *
+ * Loads the HybridAuth session data for a user based on their UID.
  */
 function _hybridauth_session_load_by_uid($uid) {
   $result = db_select('hybridauth_session', 'ha_sess')
@@ -1336,7 +1335,7 @@ function _hybridauth_session_load_by_uid($uid) {
 }
 
 /**
- *
+ * Deletes the HybridAuth session data for a user based on their UID.
  */
 function _hybridauth_session_delete_by_uid($uid) {
   $result = db_delete('hybridauth_session')
@@ -1346,7 +1345,8 @@ function _hybridauth_session_delete_by_uid($uid) {
 }
 
 /**
- *
+ * Returns the registration block content for HybridAuth based on the provided
+ * data.
  */
 function _hybridauth_registration_block($data) {
   $result = array_filter(module_invoke_all('hybridauth_registration_block', $data));
@@ -1358,7 +1358,8 @@ function _hybridauth_registration_block($data) {
 }
 
 /**
- * Helper function to invoke HybridAuth hooks and Rules events.
+ * Helper function to invoke HybridAuth hooks and Rules events for a user and
+ * provided data.
  */
 function _hybridauth_invoke_hooks($hook, $account, $data) {
   // Boost module compatibility; see https://drupal.org/node/2095575.

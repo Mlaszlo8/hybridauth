@@ -20,7 +20,7 @@ function hybridauth_bonus_config_info() {
 function hybridauth_bonus_form_hybridauth_admin_settings_alter(&$form, &$form_state, $form_id) {
   $config = config('hybridauth_bonus.settings');
   $roles = user_roles(TRUE);
-  unset($roles[BACKDROP_AUTHENTICATED_RID]);
+  unset($roles[BACKDROP_AUTHENTICATED_ROLE]);
   if ($roles) {
     $form['vtabs']['fset_bonus_roles'] = array(
       '#type' => 'fieldset',

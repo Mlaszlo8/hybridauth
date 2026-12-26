@@ -437,6 +437,7 @@ function hybridauth_admin_providers_pre_render($element) {
 function hybridauth_admin_settings_validate($form, &$form_state) {
   $values = &$form_state['values'];
   $providers = hybridauth_providers_list();
+  $providers_weights = array();
 
   // Remove weights so they are not saved as variables.
   foreach (array_keys($providers) as $provider_id) {
