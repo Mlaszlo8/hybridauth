@@ -31,6 +31,9 @@ class HybridAuthTokenBrowserEscapingTestCase extends BackdropWebTestCase {
    */
   protected $identityData;
 
+  /**
+   * Sets up the test environment.
+   */
   public function setUp() {
     parent::setUp('hybridauth');
 

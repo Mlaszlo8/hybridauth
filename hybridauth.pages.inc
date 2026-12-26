@@ -1153,7 +1153,7 @@ function hybridauth_user_identity($account) {
     foreach ($data_array as $data) {
       $build['vtabs']['fset_' . $data['provider'] . '_' . $data['identifier']] = array(
         '#type' => 'fieldset',
-        '#title' => $providers[$data['provider']],
+        '#title' => $providers[$data['provider']]['name'],
       );
 
       $rows = array();
