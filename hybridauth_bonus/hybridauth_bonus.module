@@ -189,6 +189,11 @@ function hybridauth_bonus_form_comment_form_alter(&$form, &$form_state, $form_id
   _hybridauth_bonus_form_alter($form, $form_state, 'comment_form');
 }
 
+/**
+ * Helper callback.
+ *
+ * Alters the form based on the hybridauth bonus settings.
+ */
 function _hybridauth_bonus_form_alter(&$form, &$form_state, $form_id) {
   $config = config('hybridauth_bonus.settings');
   if (!$config->get('hybridauth_bonus_customize_widget_per_form') || !array_key_exists($form_id, hybridauth_forms_list())) {
