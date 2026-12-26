@@ -184,7 +184,7 @@ class HybridAuthIdentityMatchingTestCase extends BackdropWebTestCase {
 
     $sandbox = array();
     module_load_install('hybridauth');
-    hybridauth_update_7007($sandbox);
+    hybridauth_update_1002($sandbox);
 
     $this->assertEqual(0, $this->countMatchingRows('kATHy'), 'The database no longer matches a case variant after the update has run.');
     $this->assertEqual(1, $this->countMatchingRows('kathy'), 'The stored identifier still matches itself after the update has run.');
