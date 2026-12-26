@@ -6,6 +6,9 @@
 
 class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
 
+  /**
+   * Sets up the test environment.
+   */
   public function setUp() {
     parent::setUp(array('hybridauth', 'hybridauth_v3_test'));
     user_role_grant_permissions(BACKDROP_ANONYMOUS_ROLE, array('use hybridauth'));
@@ -17,6 +20,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     config_set('hybridauth.settings', 'hybridauth_register', USER_REGISTER_VISITORS);
   }
 
+  /**
+   * Starts the authentication process with the given provider.
+   */
   protected function startProvider($provider = 'Google') {
     $this->maximumRedirects = 0;
     $this->backdropGet('hybridauth/window/' . $provider);
@@ -29,6 +35,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     return $query['state'];
   }
 
+  /**
+   * Simulates a callback from the provider with the given state.
+   */
   protected function callback($state) {
     $this->backdropGet('hybridauth/endpoint', array('query' => array(
       'state' => $state,
@@ -37,6 +46,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     )));
   }
 
+  /**
+   * Tests the registration and replay of the callback.
+   */
   public function testRegistrationAndReplay() {
     $state = $this->startProvider();
     $this->callback('wrong-state');
@@ -56,6 +68,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $this->assertResponse(403, 'A callback cannot be replayed.');
   }
 
+  /**
+   * Tests the additional information form during registration.
+   */
   public function testAdditionalInfoForm() {
     config_set('hybridauth.settings', 'hybridauth_registration_username_change', 1);
     $state = $this->startProvider();
@@ -77,6 +92,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $this->assertEqual(state_get('hybridauth_v3_test_exchanges', 0), 1, 'Submitting the form does not exchange another token.');
   }
 
+  /**
+   * Tests the handling of existing identities and concurrent provider logins.
+   */
   public function testExistingIdentityAndConcurrentProviders() {
     $account = $this->backdropCreateUser();
     _hybridauth_identity_save(array('provider' => 'Google', 'identifier' => 'test-google-id'), $account->uid);
@@ -91,6 +109,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $this->assertResponse(403, 'An attempt started before the user changed is refused.');
   }
 
+  /**
+   * Tests the handling of foreign session states.
+   */
   public function testForeignSessionState() {
     $foreign_state = $this->startProvider();
     $this->curlClose();
@@ -104,6 +125,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $this->assertEqual(state_get('hybridauth_v3_test_exchanges', 0), 1, 'The matching browser session can complete its login.');
   }
 
+  /**
+   * Tests the handling of provider marker callbacks.
+   */
   public function testProviderMarkerCallback() {
     $account = $this->backdropCreateUser(array('use hybridauth'));
     $this->backdropLogin($account);
@@ -128,6 +152,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $this->assertEqual($identity, $account->uid, 'The marked callback links the expected provider identity.');
   }
 
+  /**
+   * Tests the handling of concurrent identity connections.
+   */
   public function testConcurrentIdentityConnections() {
     $account = $this->backdropCreateUser(array('use hybridauth'));
     $this->backdropLogin($account);
@@ -159,7 +186,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $count = db_select('hybridauth_identity', 'identity')->countQuery()->execute()->fetchField();
     $this->assertEqual($count, 0, 'A denied attempt cannot be reused to create an identity.');
   }
-
+  /**
+   * Tests the handling of provider denial during the OAuth flow.
+   */
   public function testOAuth1Callback() {
     $account = $this->backdropCreateUser(array('use hybridauth'));
     $this->backdropLogin($account);
@@ -196,6 +225,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $this->assertEqual($identity, $account->uid, 'The OAuth 1 identity was attached to the user.');
   }
 
+  /**
+   * Tests the handling of OpenID callbacks.
+   */
   public function testOpenIdCallback() {
     config_set('hybridauth.settings', 'hybridauth_providers', array('Steam' => 'Steam'));
     $account = $this->backdropCreateUser(array('use hybridauth'));
@@ -249,6 +281,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $this->assertEqual(state_get('hybridauth_v3_test_openid_verifications', 0), 1, 'An OpenID callback cannot be replayed.');
   }
 
+  /**
+   * Tests the handling of OpenID 1 callbacks.
+   */
   public function testOpenIdOneCallback() {
     config_set('hybridauth.settings', 'hybridauth_providers', array('Steam' => 'Steam'));
     state_set('hybridauth_v3_test_openid_version', 1);
@@ -279,6 +314,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $this->assertEqual($identity, $account->uid, 'The OpenID 1 identity is attached to the user.');
   }
 
+  /**
+   * Tests the handling of submitted OpenID identifiers.
+   */
   public function testOpenIdSubmittedIdentifier() {
     config_set('hybridauth.settings', 'hybridauth_providers', array('OpenID' => 'OpenID'));
     state_set('hybridauth_v3_test_openid_version', 1);
@@ -294,6 +332,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $this->assertTrue(!empty($return_query['ha_openid']), 'The OpenID form flow uses a session-bound return URL.');
   }
 
+  /**
+   * Tests the handling of foreign OpenID sessions and invalid signatures.
+   */
   public function testOpenIdForeignSessionAndInvalidSignature() {
     config_set('hybridauth.settings', 'hybridauth_providers', array('Steam' => 'Steam'));
     $account = $this->backdropCreateUser(array('use hybridauth'));
@@ -338,6 +379,9 @@ class HybridAuthV3CallbackTestCase extends BackdropWebTestCase {
     $this->assertEqual($count, 0, 'A response rejected by the provider does not attach an identity.');
   }
 
+  /**
+   * Tests the resolution of callbacks to their pending providers.
+   */
   public function testCallbackResolution() {
     global $user;
     module_load_include('inc', 'hybridauth', 'hybridauth.pages');
